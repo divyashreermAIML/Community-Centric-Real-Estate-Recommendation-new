@@ -1,0 +1,405 @@
+import React, { useState } from 'react';
+import { Property, RecommendationPreferences } from '../types/property';
+import { calculatePropertySuitability } from '../utils/recommendationEngine';
+import { 
+  GitCompare, 
+  Trash2, 
+  Plus, 
+  Check, 
+  X, 
+  Sparkles, 
+  Train, 
+  MapPin, 
+  ShieldCheck, 
+  Info,
+  Building
+} from 'lucide-react';
+
+interface ComparePageProps {
+  properties: Property[];
+  compareIds: string[];
+  onRemoveFromCompare: (id: string) => void;
+  onClearCompare: () => void;
+  onAddToCompare: (id: string) => void;
+  preferences: RecommendationPreferences;
+  onSelectProperty: (prop: Property) => void;
+}
+
+export const ComparePage: React.FC<ComparePageProps> = ({
+  properties,
+  compareIds,
+  onRemoveFromCompare,
+  onClearCompare,
+  onAddToCompare,
+  preferences,
+  onSelectProperty
+}) => {
+  const [selectedAddId, setSelectedAddId] = useState('');
+
+  // Selected properties objects
+  const comparedProperties = properties.filter(p => compareIds.includes(p.id));
+
+  // Compute suitability scores for each compared property against active preferences
+  const scoredProps = comparedProperties.map(p => ({
+    property: p,
+    suitability: calculatePropertySuitability(p, preferences)
+  }));
+
+  // Find "best" values to highlight
+  const minRent = scoredProps.length > 0 ? Math.min(...scoredProps.map(s => s.property.rent)) : 0;
+  const minDistance = scoredProps.length > 0 ? Math.min(...scoredProps.map(s => s.property.distance)) : 0;
+  const maxCommunity = scoredProps.length > 0 ? Math.max(...scoredProps.map(s => s.property.communityScore)) : 0;
+  const maxSuitability = scoredProps.length > 0 ? Math.max(...scoredProps.map(s => s.suitability.suitabilityScore)) : 0;
+
+  // Unselected properties for dropdown
+  const availableToAdd = properties.filter(p => !compareIds.includes(p.id));
+
+  const handleAddSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const id = e.target.value;
+    if (id) {
+      onAddToCompare(id);
+      setSelectedAddId('');
+    }
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pb-16">
+      
+      {/* Top Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-b border-slate-200 pb-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+            <GitCompare className="w-6 h-6 text-[#144234]" />
+            <span>Property Comparative Decision Matrix</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Side-by-side evaluation across rent, transit friction, community index, amenities, and MCDA suitability score
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {availableToAdd.length > 0 && compareIds.length < 4 && (
+            <div className="flex items-center gap-1.5">
+              <select
+                value={selectedAddId}
+                onChange={handleAddSelect}
+                className="text-xs p-2 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#144234]"
+              >
+                <option value="">+ Add Property to Compare...</option>
+                {availableToAdd.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.locality} · ₹{(p.rent / 1000).toFixed(0)}k)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {comparedProperties.length > 0 && (
+            <button
+              onClick={onClearCompare}
+              className="px-3 py-2 text-xs text-rose-700 hover:bg-rose-50 rounded-lg border border-rose-200 transition-colors flex items-center gap-1 font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {comparedProperties.length < 2 ? (
+        /* Empty / Insufficient State */
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-4 max-w-xl mx-auto">
+          <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 mx-auto">
+            <GitCompare className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-slate-900">
+              {comparedProperties.length === 1 ? 'Select one more property to compare' : 'Select at least two properties'}
+            </h3>
+            <p className="text-xs text-slate-500">
+              You currently have {comparedProperties.length} property selected. Add properties from the directory or dropdown above to perform a side-by-side comparative analysis.
+            </p>
+          </div>
+
+          <div className="pt-2">
+            <select
+              value={selectedAddId}
+              onChange={handleAddSelect}
+              className="text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-300 text-slate-800 font-semibold focus:outline-none"
+            >
+              <option value="">Choose a property to add...</option>
+              {availableToAdd.map(p => (
+                <option key={p.id} value={p.id}>
+                  {p.name} - {p.category} ({p.locality})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      ) : (
+        /* Full Comparative Matrix Table */
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70">
+                  <th className="p-4 w-48 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
+                    Evaluation Dimension
+                  </th>
+                  {scoredProps.map(({ property }) => (
+                    <th key={property.id} className="p-4 min-w-[240px] align-top">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-mono text-slate-400">ID: {property.id}</span>
+                          <button
+                            onClick={() => onRemoveFromCompare(property.id)}
+                            className="text-slate-400 hover:text-rose-600 p-1 rounded transition-colors"
+                            title="Remove from comparison"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="w-full h-28 rounded-lg overflow-hidden bg-slate-100">
+                          <img
+                            src={property.imageUrl}
+                            alt={property.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+
+                        <h4 
+                          onClick={() => onSelectProperty(property)}
+                          className="font-bold text-slate-900 text-sm hover:text-[#144234] cursor-pointer line-clamp-1"
+                        >
+                          {property.name}
+                        </h4>
+                      </div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100">
+                {/* 1. Category */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Property Category</td>
+                  {scoredProps.map(({ property }) => (
+                    <td key={property.id} className="p-4 font-medium text-slate-800">
+                      {property.category}
+                    </td>
+                  ))}
+                </tr>
+
+                {/* 2. Monthly Rent */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Monthly Rent</td>
+                  {scoredProps.map(({ property }) => {
+                    const isBest = property.rent === minRent;
+                    return (
+                      <td key={property.id} className="p-4">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-base font-bold text-[#144234]">
+                            ₹{property.rent.toLocaleString('en-IN')}
+                          </span>
+                          {isBest && (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+                              Lowest
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          Deposit: ₹{property.deposit.toLocaleString('en-IN')}
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* 3. MCDA Suitability Score */}
+                <tr className="bg-emerald-50/40 hover:bg-emerald-50/70">
+                  <td className="p-4 font-semibold text-[#144234]">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>MCDA Suitability Score</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 font-normal">Based on active weights</span>
+                  </td>
+                  {scoredProps.map(({ property, suitability }) => {
+                    const isBest = suitability.suitabilityScore === maxSuitability;
+                    return (
+                      <td key={property.id} className="p-4">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-lg font-extrabold text-[#144234]">
+                            {suitability.suitabilityScore.toFixed(1)}
+                          </span>
+                          <span className="text-slate-400">/100</span>
+                          {isBest && (
+                            <span className="text-[10px] bg-[#144234] text-white px-2 py-0.5 rounded font-semibold">
+                              Best Match
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Rank #{suitability.rank} in profile
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* 4. Location & Distance */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Distance & Hub Proximity</td>
+                  {scoredProps.map(({ property }) => {
+                    const isBest = property.distance === minDistance;
+                    return (
+                      <td key={property.id} className="p-4">
+                        <div className="flex items-center gap-1.5 text-slate-800">
+                          <span className="font-mono tabular-nums font-bold text-sm">
+                            {property.distance} km
+                          </span>
+                          {isBest && (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+                              Closest
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          to {property.nearestHub}
+                        </div>
+                        <div className="text-[10px] text-slate-400">{property.location}</div>
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* 5. Public Transport */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Public Transport Access</td>
+                  {scoredProps.map(({ property }) => (
+                    <td key={property.id} className="p-4 space-y-1">
+                      <div className="flex items-center gap-1.5 text-slate-800 font-medium">
+                        <Train className="w-3.5 h-3.5 text-[#144234]" />
+                        <span>
+                          {property.transport.metroConnectivity
+                            ? `${property.transport.distanceToMetroKm} km to Metro`
+                            : 'No direct metro'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {property.transport.nearestMetroStation}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {property.transport.busStopProximity}
+                      </div>
+                    </td>
+                  ))}
+                </tr>
+
+                {/* 6. Community Score */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Community Livability Score</td>
+                  {scoredProps.map(({ property }) => {
+                    const isBest = property.communityScore === maxCommunity;
+                    return (
+                      <td key={property.id} className="p-4">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums font-bold text-base text-slate-900">
+                            {property.communityScore}
+                          </span>
+                          <span className="text-slate-400">/100</span>
+                          {isBest && (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+                              Top Rated
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
+                          <div>Safety: {property.communityBreakdown.safetyAndLighting}/100</div>
+                          <div>Walkability: {property.communityBreakdown.walkabilityAndTransit}/100</div>
+                          <div>Social: {property.communityBreakdown.socialAndDining}/100</div>
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* 7. Specs & Layout */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Specifications & Area</td>
+                  {scoredProps.map(({ property }) => (
+                    <td key={property.id} className="p-4">
+                      <div className="font-medium text-slate-800">
+                        {property.specs.occupancyOrType}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {property.specs.areaSqFt} sq.ft · {property.specs.furnishing}
+                      </div>
+                    </td>
+                  ))}
+                </tr>
+
+                {/* 8. Amenities Checklist */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">
+                    Amenities Provided
+                    <span className="text-[10px] text-slate-400 block font-normal">Total count & list</span>
+                  </td>
+                  {scoredProps.map(({ property }) => (
+                    <td key={property.id} className="p-4">
+                      <div className="text-xs font-semibold text-slate-800 mb-2">
+                        {property.amenities.length} bundled amenities
+                      </div>
+                      <div className="space-y-1">
+                        {property.amenities.map((a, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                            <Check className="w-3 h-3 text-[#059669] shrink-0" />
+                            <span className="truncate">{a}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                  ))}
+                </tr>
+
+                {/* 9. Verification Status */}
+                <tr className="hover:bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Verification Status</td>
+                  {scoredProps.map(({ property }) => (
+                    <td key={property.id} className="p-4">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>{property.verificationStatus}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        Demo Research Data
+                      </div>
+                    </td>
+                  ))}
+                </tr>
+
+                {/* 10. Direct Action */}
+                <tr className="bg-slate-50/50">
+                  <td className="p-4 font-semibold text-slate-700">Full Inspection</td>
+                  {scoredProps.map(({ property, suitability }) => (
+                    <td key={property.id} className="p-4">
+                      <button
+                        onClick={() => onSelectProperty(property)}
+                        className="w-full py-2 bg-[#144234] text-white rounded-lg text-xs font-semibold hover:bg-[#1B5441] transition-colors"
+                      >
+                        Inspect Full Profile
+                      </button>
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

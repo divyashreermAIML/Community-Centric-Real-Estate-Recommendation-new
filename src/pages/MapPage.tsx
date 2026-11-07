@@ -1,0 +1,210 @@
+import React, { useState, useMemo } from 'react';
+import { Property, PropertyCategory } from '../types/property';
+import { LeafletMap } from '../components/map/LeafletMap';
+import { BENGALURU_LOCALITIES } from '../data/initialProperties';
+import { MapPin, Building, Train, ShieldCheck, ArrowUpRight, Filter } from 'lucide-react';
+
+interface MapPageProps {
+  properties: Property[];
+  onSelectProperty: (prop: Property) => void;
+  selectedProperty?: Property | null;
+}
+
+export const MapPage: React.FC<MapPageProps> = ({
+  properties,
+  onSelectProperty,
+  selectedProperty: externalSelectedProp
+}) => {
+  const [selectedCategory, setSelectedCategory] = useState<PropertyCategory | 'All'>('All');
+  const [selectedLocality, setSelectedLocality] = useState('All Localities');
+  const [activeProperty, setActiveProperty] = useState<Property | null>(externalSelectedProp || null);
+
+  // Filter properties
+  const filteredProperties = useMemo(() => {
+    return properties.filter(p => {
+      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
+      if (selectedLocality !== 'All Localities' && p.locality.toLowerCase() !== selectedLocality.toLowerCase()) return false;
+      return true;
+    });
+  }, [properties, selectedCategory, selectedLocality]);
+
+  const handleSelectFromMap = (prop: Property) => {
+    setActiveProperty(prop);
+    onSelectProperty(prop);
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pb-16">
+      
+      {/* Header & Controls */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-2 border-b border-slate-200 pb-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+            <MapPin className="w-6 h-6 text-[#144234]" />
+            <span>Interactive Bengaluru Geographic Map</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Geographic distribution of student PGs, apartments, and tech commercial suites with OpenStreetMap & Leaflet
+          </p>
+        </div>
+
+        {/* Filters */}
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Category Selector */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+            {(['All', 'Student PG', 'Residential', 'Commercial'] as const).map(cat => (
+              <button
+                key={cat}
+                onClick={() => setSelectedCategory(cat)}
+                className={`text-xs py-1 px-2.5 rounded-md font-medium transition-colors ${
+                  selectedCategory === cat
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          {/* Locality Selector */}
+          <select
+            value={selectedLocality}
+            onChange={(e) => setSelectedLocality(e.target.value)}
+            className="text-xs p-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#144234]"
+          >
+            {BENGALURU_LOCALITIES.map(loc => (
+              <option key={loc} value={loc}>
+                {loc}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Main Map View + Sidebar Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        
+        {/* Leaflet Map (Left 8 cols) */}
+        <div className="lg:col-span-8 space-y-3">
+          <LeafletMap
+            properties={filteredProperties}
+            onSelectProperty={handleSelectFromMap}
+            selectedProperty={activeProperty}
+            height="580px"
+          />
+
+          <div className="text-[11px] text-slate-500 bg-white p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+            <span>Click any map pin to view property preview and open details.</span>
+            <span className="font-mono text-slate-400">Total pinned: {filteredProperties.length} locations</span>
+          </div>
+        </div>
+
+        {/* Property Quick Inspector (Right 4 cols) */}
+        <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              Location Inspector
+            </h3>
+            <span className="text-[11px] text-[#144234] font-semibold">
+              {filteredProperties.length} properties
+            </span>
+          </div>
+
+          {activeProperty ? (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <div className="relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
+                <img
+                  src={activeProperty.imageUrl}
+                  alt={activeProperty.name}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute top-2 left-2 bg-[#144234] text-white text-[10px] font-bold px-2 py-0.5 rounded">
+                  {activeProperty.category}
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-base font-bold text-slate-900 leading-snug">
+                  {activeProperty.name}
+                </h4>
+                <div className="text-xs text-slate-500 mt-1">
+                  {activeProperty.location}
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2 text-xs">
+                <div className="flex justify-between items-baseline">
+                  <span className="text-slate-500">Monthly Rent:</span>
+                  <span className="font-mono tabular-nums font-bold text-base text-[#144234]">
+                    ₹{activeProperty.rent.toLocaleString('en-IN')}/mo
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Transit Hub:</span>
+                  <span className="font-medium text-slate-800 truncate max-w-[180px] text-right">
+                    {activeProperty.distance} km from {activeProperty.nearestHub}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Community Score:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {activeProperty.communityScore}/100
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Nearest Metro:</span>
+                  <span className="text-slate-800 truncate max-w-[180px] text-right">
+                    {activeProperty.transport.nearestMetroStation} ({activeProperty.transport.distanceToMetroKm} km)
+                  </span>
+                </div>
+              </div>
+
+              <button
+                onClick={() => onSelectProperty(activeProperty)}
+                className="w-full py-2.5 bg-[#144234] text-white text-xs font-semibold rounded-xl hover:bg-[#1B5441] transition-colors flex items-center justify-center gap-1.5"
+              >
+                <span>Open Full Property Profile</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="p-6 text-center text-xs text-slate-500 space-y-2">
+              <Building className="w-8 h-8 text-slate-300 mx-auto" />
+              <p>Click on any pin on the map or choose from the list below to inspect property specifics.</p>
+            </div>
+          )}
+
+          {/* Quick list of properties */}
+          <div className="pt-3 border-t border-slate-100 space-y-2 max-h-56 overflow-y-auto pr-1">
+            <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Browse Locations ({filteredProperties.length})
+            </div>
+            {filteredProperties.map(p => (
+              <div
+                key={p.id}
+                onClick={() => setActiveProperty(p)}
+                className={`p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  activeProperty?.id === p.id
+                    ? 'bg-[#144234]/8 border-[#144234]/40 font-medium'
+                    : 'border-slate-100 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex justify-between items-center">
+                  <span className="truncate max-w-[180px] font-semibold text-slate-800">{p.name}</span>
+                  <span className="font-mono text-[11px] text-[#144234]">₹{(p.rent / 1000).toFixed(0)}k</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  {p.locality} · {p.category}
+                </div>
+              </div>
+            ))}
+          </div>
+
+        </div>
+
+      </div>
+    </div>
+  );
+};

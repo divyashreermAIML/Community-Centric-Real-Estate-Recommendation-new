@@ -1,0 +1,201 @@
+import React, { useState } from 'react';
+import { Property } from '../../types/property';
+import { 
+  Building, 
+  MapPin, 
+  Train, 
+  ShieldCheck, 
+  Check, 
+  Plus, 
+  ArrowUpRight,
+  Sparkles
+} from 'lucide-react';
+
+interface PropertyCardProps {
+  property: Property;
+  onSelect: (prop: Property) => void;
+  isCompared?: boolean;
+  onToggleCompare?: (id: string) => void;
+  suitabilityScore?: number;
+  rank?: number;
+  scoreBreakdownSnippet?: string;
+}
+
+export const PropertyCard: React.FC<PropertyCardProps> = ({
+  property,
+  onSelect,
+  isCompared = false,
+  onToggleCompare,
+  suitabilityScore,
+  rank,
+  scoreBreakdownSnippet
+}) => {
+  const [imgError, setImgError] = useState(false);
+
+  // Category specific icon & color hint
+  const categoryLabels = {
+    'Student PG': 'Student Co-Living',
+    'Residential': 'Residential Home',
+    'Commercial': 'Commercial Space'
+  };
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-all duration-200 flex flex-col group">
+      {/* Visual Asset Container */}
+      <div className="relative aspect-16/10 bg-slate-100 overflow-hidden">
+        {!imgError && property.imageUrl ? (
+          <img
+            src={property.imageUrl}
+            alt={property.name}
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+          />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 text-slate-400 p-4 text-center">
+            <Building className="w-8 h-8 mb-2 opacity-50 text-[#144234]" />
+            <span className="text-xs font-medium text-slate-500">{property.name}</span>
+          </div>
+        )}
+
+        {/* Suitability Rank Badge (if provided) */}
+        {rank !== undefined && (
+          <div className="absolute top-3 left-3 bg-[#144234] text-white text-xs font-semibold px-2.5 py-1 rounded-md shadow-xs flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Rank #{rank}</span>
+          </div>
+        )}
+
+        {/* Verification Status Pill - clearly labelled as demo data per prompt */}
+        <div className="absolute top-3 right-3 bg-white/95 backdrop-blur-xs text-slate-700 text-[11px] font-medium px-2 py-0.5 rounded border border-slate-200/80 shadow-xs flex items-center gap-1">
+          <ShieldCheck className="w-3 h-3 text-[#059669]" />
+          <span>{property.verificationStatus}</span>
+        </div>
+
+        {/* Bottom image overlay gradient with rent */}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/80 via-slate-950/40 to-transparent p-3 pt-6 flex items-end justify-between text-white">
+          <div>
+            <div className="text-[11px] text-slate-300 uppercase tracking-wider font-medium">Monthly Rent</div>
+            <div className="text-xl font-bold font-mono tabular-nums leading-none">
+              ₹{property.rent.toLocaleString('en-IN')}
+              <span className="text-xs font-sans font-normal text-slate-300 ml-1">/ month</span>
+            </div>
+          </div>
+
+          {suitabilityScore !== undefined && (
+            <div className="text-right">
+              <div className="text-[10px] text-emerald-300 uppercase tracking-wider font-semibold">Suitability Score</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-emerald-400">
+                {suitabilityScore.toFixed(1)}
+                <span className="text-xs text-emerald-200 font-sans">/100</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Content Area */}
+      <div className="p-4 flex-1 flex flex-col justify-between">
+        <div>
+          {/* Metadata line: Zero-pill discipline */}
+          <div className="flex items-center gap-2 text-xs text-slate-500 mb-1.5">
+            <span className="font-medium text-[#144234]">{categoryLabels[property.category]}</span>
+            <span aria-hidden="true">·</span>
+            <span>{property.locality}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{property.distance} km to hub</span>
+          </div>
+
+          {/* Title */}
+          <h3 
+            onClick={() => onSelect(property)}
+            className="text-base font-semibold text-slate-900 hover:text-[#144234] transition-colors cursor-pointer line-clamp-1 mb-1"
+          >
+            {property.name}
+          </h3>
+
+          <p className="text-xs text-slate-500 line-clamp-2 mb-3">
+            {property.description}
+          </p>
+
+          {/* Key specs and transit highlights */}
+          <div className="grid grid-cols-2 gap-2 text-xs py-2 border-y border-slate-100 mb-3">
+            <div className="flex items-center gap-1.5 text-slate-600 truncate">
+              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="truncate">{property.nearestHub}</span>
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-600 truncate">
+              <Train className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="truncate font-mono tabular-nums">
+                {property.transport.metroConnectivity 
+                  ? `${property.transport.distanceToMetroKm} km to Metro` 
+                  : 'Bus Network Only'}
+              </span>
+            </div>
+          </div>
+
+          {/* Amenities tags preview */}
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {property.amenities.slice(0, 3).map((amenity, idx) => (
+              <span 
+                key={idx} 
+                className="text-[11px] bg-slate-50 text-slate-600 px-2 py-0.5 rounded border border-slate-200/60"
+              >
+                {amenity}
+              </span>
+            ))}
+            {property.amenities.length > 3 && (
+              <span className="text-[11px] text-slate-400 self-center">
+                +{property.amenities.length - 3} more
+              </span>
+            )}
+          </div>
+
+          {scoreBreakdownSnippet && (
+            <div className="text-[11px] text-emerald-800 bg-emerald-50/80 p-2 rounded mb-3 border border-emerald-200/60">
+              {scoreBreakdownSnippet}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 mt-auto">
+          {/* Community Score Indicator */}
+          <div className="flex items-center gap-1 text-xs text-slate-600">
+            <span className="text-[11px] text-slate-400">Community:</span>
+            <span className="font-mono tabular-nums font-semibold text-[#144234]">
+              {property.communityScore}/100
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {onToggleCompare && (
+              <button
+                type="button"
+                onClick={() => onToggleCompare(property.id)}
+                className={`p-1.5 text-xs rounded transition-colors flex items-center gap-1 ${
+                  isCompared
+                    ? 'bg-[#144234] text-white'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 border border-slate-200'
+                }`}
+                title={isCompared ? 'Remove from comparison' : 'Add to comparison'}
+              >
+                {isCompared ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline text-[11px]">Compare</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onSelect(property)}
+              className="px-3 py-1.5 text-xs font-medium text-[#144234] bg-[#144234]/8 hover:bg-[#144234]/15 rounded-md transition-colors flex items-center gap-1"
+            >
+              <span>Details</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

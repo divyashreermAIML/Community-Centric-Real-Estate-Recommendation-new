@@ -1,0 +1,8 @@
+{
+  "name": "Remix Community-Centric Real Estate Decision Support System",
+  "description": "Multi-criteria decision support and recommendation system evaluating Bengaluru properties with explainable suitability scoring, interactive Leaflet maps, and real-time analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
