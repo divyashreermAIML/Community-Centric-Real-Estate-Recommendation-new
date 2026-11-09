@@ -114,9 +114,12 @@ export const HomePage: React.FC<HomePageProps> = ({
               <div className="relative rounded-2xl overflow-hidden shadow-xl border border-slate-200/80 bg-white">
                 <div className="aspect-16/10 bg-slate-100">
                   <img
-                    src="/src/assets/images/bengaluru_skyline_hero_1794064059578.jpg"
+                    src="/images/bengaluru_skyline_hero_1794064059578.jpg"
                     alt="Modern Bengaluru Skyline with Green Canopy"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.src = '/images/fallback_property.svg';
+                    }}
                     className="w-full h-full object-cover"
                   />
                 </div>

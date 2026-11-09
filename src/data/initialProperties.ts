@@ -40,7 +40,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9345, 77.6251],
-    imageUrl: '/src/assets/images/bengaluru_student_pg_1794064061182.jpg',
+    imageUrl: '/images/bengaluru_student_pg_1794064061182.jpg',
     description: 'Fully serviced modern student accommodation located in the heart of Koramangala 4th block. Features hygienic North & South Indian meals, biometric access control, and dedicated quiet study corners.',
     specs: {
       areaSqFt: 180,
@@ -89,7 +89,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Academic Dataset',
     coordinates: [12.9128, 77.6450],
-    imageUrl: '/src/assets/images/bengaluru_student_pg_1794064061182.jpg',
+    imageUrl: '/images/bengaluru_student_pg_1794064061182.jpg',
     description: 'Peaceful student living environment with spacious tree-lined avenues. High speed internet with backup line, hygienic mess, and curated weekend student networking events.',
     specs: {
       areaSqFt: 165,
@@ -137,7 +137,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [13.0035, 77.5652],
-    imageUrl: '/src/assets/images/bengaluru_student_pg_1794064061182.jpg',
+    imageUrl: '/images/bengaluru_student_pg_1794064061182.jpg',
     description: 'Traditional, safe, and academically focused residence ideal for IISc researchers and degree students. Walking distance to Sampige Road Green Line Metro and iconic cafes.',
     specs: {
       areaSqFt: 140,
@@ -185,7 +185,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Pending Audit',
     coordinates: [12.8420, 77.6745],
-    imageUrl: '/src/assets/images/bengaluru_student_pg_1794064061182.jpg',
+    imageUrl: '/images/bengaluru_student_pg_1794064061182.jpg',
     description: 'Affordable modern PG catered to engineering students and tech interns. High-speed dual fiber connections, gym facility, and quick access to major IT campuses.',
     specs: {
       areaSqFt: 150,
@@ -234,7 +234,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9995, 77.5542],
-    imageUrl: '/src/assets/images/bengaluru_residential_apt_1794064061625.jpg',
+    imageUrl: '/images/bengaluru_residential_apt_1794064061625.jpg',
     description: 'Premium 2BHK gated community apartment adjacent to WTC and Sandal Soap Factory Green Line Metro. Direct skywalk access to shopping, multiplex, and Columbia Asia Hospital.',
     specs: {
       areaSqFt: 1280,
@@ -282,7 +282,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9772, 77.6415],
-    imageUrl: '/src/assets/images/bengaluru_residential_apt_1794064061625.jpg',
+    imageUrl: '/images/bengaluru_residential_apt_1794064061625.jpg',
     description: 'Spacious boutique 3BHK home with wooden flooring, imported sanitaryware, and a large plant-filled balcony. Steps away from premier schools, dining, and Indiranagar Purple Line.',
     specs: {
       areaSqFt: 1850,
@@ -330,7 +330,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Academic Dataset',
     coordinates: [12.9710, 77.7512],
-    imageUrl: '/src/assets/images/bengaluru_residential_apt_1794064061625.jpg',
+    imageUrl: '/images/bengaluru_residential_apt_1794064061625.jpg',
     description: 'Modern 2BHK in Bengaluru’s flagship integrated township. Zero-commute lifestyle for ITPL professionals, offering extensive manicured gardens and Olympic-size amenities.',
     specs: {
       areaSqFt: 1350,
@@ -376,7 +376,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9312, 77.5845],
-    imageUrl: '/src/assets/images/bengaluru_residential_apt_1794064061625.jpg',
+    imageUrl: '/images/bengaluru_residential_apt_1794064061625.jpg',
     description: 'Charming ground-floor residential villa home situated in Jayanagar’s quiet residential block. Flanked by lush tree canopies, wide pavements, and top medical clinics.',
     specs: {
       areaSqFt: 1600,
@@ -425,7 +425,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Pending Audit',
     coordinates: [12.9268, 77.6770],
-    imageUrl: '/src/assets/images/bengaluru_residential_apt_1794064061625.jpg',
+    imageUrl: '/images/bengaluru_residential_apt_1794064061625.jpg',
     description: 'Executive family apartment positioned along the ORR technology corridor. Walking distance to RMZ Ecospace and Bellandur tech hubs, featuring state-of-the-art security.',
     specs: {
       areaSqFt: 2100,
@@ -474,7 +474,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9360, 77.6230],
-    imageUrl: '/src/assets/images/bengaluru_commercial_office_1794064061447.jpg',
+    imageUrl: '/images/bengaluru_commercial_office_1794064061447.jpg',
     description: 'Turnkey 35-seat plug-and-play startup office with enterprise-grade redundant fiber lines, glass-door meeting suites, coffee bar, and 24/7 access badge control.',
     specs: {
       areaSqFt: 2200,
@@ -524,7 +524,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [12.9332, 77.6910],
-    imageUrl: '/src/assets/images/bengaluru_commercial_office_1794064061447.jpg',
+    imageUrl: '/images/bengaluru_commercial_office_1794064061447.jpg',
     description: 'Grade-A enterprise commercial office wing tailored for scaling tech companies. Features 65 ergonomic workstations, executive boardroom with video conference gear, and dedicated basement parking.',
     specs: {
       areaSqFt: 4500,
@@ -573,7 +573,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Academic Dataset',
     coordinates: [12.9645, 77.7280],
-    imageUrl: '/src/assets/images/bengaluru_commercial_office_1794064061447.jpg',
+    imageUrl: '/images/bengaluru_commercial_office_1794064061447.jpg',
     description: 'Modern glass-facade commercial office floor in Whitefield. Double height entrance lobby, dedicated visitor parking, VRV energy-efficient air conditioning, and high-speed passenger elevators.',
     specs: {
       areaSqFt: 3100,
@@ -622,7 +622,7 @@ export const INITIAL_PROPERTIES: Property[] = [
     },
     verificationStatus: 'Demo Verified',
     coordinates: [13.0365, 77.5985],
-    imageUrl: '/src/assets/images/bengaluru_commercial_office_1794064061447.jpg',
+    imageUrl: '/images/bengaluru_commercial_office_1794064061447.jpg',
     description: 'Strategically located corporate office floor just opposite Manyata Embassy Business Park. Ideal for IT consulting firms and global capability centers looking for swift airport connectivity.',
     specs: {
       areaSqFt: 3800,

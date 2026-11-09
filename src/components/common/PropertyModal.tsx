@@ -7,12 +7,17 @@ import {
   ShieldCheck, 
   Check, 
   Plus, 
-  Sparkles,
-  Info,
-  Car,
-  Compass,
-  AlertCircle
+  Sparkles, 
+  Info, 
+  Car, 
+  Compass, 
+  AlertCircle 
 } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../../utils/imageUtils';
 
 interface PropertyModalProps {
   property: Property | null;
@@ -64,9 +69,18 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
             <div className="relative aspect-4/3 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
               <img
-                src={property.imageUrl}
+                src={resolvePropertyImageUrl(property.imageUrl, property.category)}
                 alt={property.name}
                 referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  const catFallback = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
+                  if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                    target.src = DEFAULT_FALLBACK_IMAGE;
+                  } else {
+                    target.src = catFallback;
+                  }
+                }}
                 className="w-full h-full object-cover"
               />
               <div className="absolute bottom-3 right-3 bg-white/95 text-slate-800 text-xs px-2.5 py-1 rounded shadow-xs font-mono">

@@ -3,6 +3,11 @@ import { Property, PropertyCategory } from '../types/property';
 import { LeafletMap } from '../components/map/LeafletMap';
 import { BENGALURU_LOCALITIES } from '../data/initialProperties';
 import { MapPin, Building, Train, ShieldCheck, ArrowUpRight, Filter } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../utils/imageUtils';
 
 interface MapPageProps {
   properties: Property[];
@@ -115,9 +120,18 @@ export const MapPage: React.FC<MapPageProps> = ({
             <div className="space-y-4 animate-in fade-in duration-150">
               <div className="relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
                 <img
-                  src={activeProperty.imageUrl}
+                  src={resolvePropertyImageUrl(activeProperty.imageUrl, activeProperty.category)}
                   alt={activeProperty.name}
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const target = e.currentTarget;
+                    const catFallback = CATEGORY_FALLBACK_IMAGES[activeProperty.category] || DEFAULT_FALLBACK_IMAGE;
+                    if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                      target.src = DEFAULT_FALLBACK_IMAGE;
+                    } else {
+                      target.src = catFallback;
+                    }
+                  }}
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute top-2 left-2 bg-[#144234] text-white text-[10px] font-bold px-2 py-0.5 rounded">

@@ -14,6 +14,11 @@ import {
   Info,
   Building
 } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../utils/imageUtils';
 
 interface ComparePageProps {
   properties: Property[];
@@ -163,9 +168,18 @@ export const ComparePage: React.FC<ComparePageProps> = ({
 
                         <div className="w-full h-28 rounded-lg overflow-hidden bg-slate-100">
                           <img
-                            src={property.imageUrl}
+                            src={resolvePropertyImageUrl(property.imageUrl, property.category)}
                             alt={property.name}
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              const target = e.currentTarget;
+                              const catFallback = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
+                              if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                                target.src = DEFAULT_FALLBACK_IMAGE;
+                              } else {
+                                target.src = catFallback;
+                              }
+                            }}
                             className="w-full h-full object-cover"
                           />
                         </div>

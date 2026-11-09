@@ -10,6 +10,11 @@ import {
   ArrowUpRight,
   Sparkles
 } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../../utils/imageUtils';
 
 interface PropertyCardProps {
   property: Property;
@@ -30,7 +35,8 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   rank,
   scoreBreakdownSnippet
 }) => {
-  const [imgError, setImgError] = useState(false);
+  const [imgFailedCompletely, setImgFailedCompletely] = useState(false);
+  const resolvedSrc = resolvePropertyImageUrl(property.imageUrl, property.category);
 
   // Category specific icon & color hint
   const categoryLabels = {
@@ -43,12 +49,25 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
     <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-all duration-200 flex flex-col group">
       {/* Visual Asset Container */}
       <div className="relative aspect-16/10 bg-slate-100 overflow-hidden">
-        {!imgError && property.imageUrl ? (
+        {!imgFailedCompletely ? (
           <img
-            src={property.imageUrl}
+            src={resolvedSrc}
             alt={property.name}
+            loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
+            onError={(e) => {
+              const target = e.currentTarget;
+              const catFallback = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
+              if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                if (!target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                  target.src = DEFAULT_FALLBACK_IMAGE;
+                } else {
+                  setImgFailedCompletely(true);
+                }
+              } else {
+                target.src = catFallback;
+              }
+            }}
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
           />
         ) : (

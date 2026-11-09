@@ -1,6 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { Property } from '../../types/property';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../../utils/imageUtils';
 
 interface LeafletMapProps {
   properties: Property[];
@@ -106,10 +111,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       const marker = L.marker(property.coordinates, { icon: customIcon }).addTo(map);
 
       // Popup Content
+      const resolvedImg = resolvePropertyImageUrl(property.imageUrl, property.category);
+      const fallbackImg = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
+
       const popupHtml = `
         <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 240px; max-width: 280px; padding: 12px;">
           <div style="position: relative; width: 100%; height: 110px; border-radius: 8px; overflow: hidden; margin-bottom: 8px; background: #e2e8f0;">
-            <img src="${property.imageUrl}" alt="${property.name}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'"/>
+            <img src="${resolvedImg}" alt="${property.name}" style="width: 100%; height: 100%; object-fit: cover;" onerror="if(this.src.indexOf('${fallbackImg}')===-1){this.src='${fallbackImg}';}else{this.src='${DEFAULT_FALLBACK_IMAGE}';}"/>
           </div>
           <div style="font-size: 10px; color: #144234; font-weight: 600; text-transform: uppercase;">
             ${property.category} · ${property.locality}

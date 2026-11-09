@@ -21,6 +21,11 @@ import {
   Building,
   Save
 } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../utils/imageUtils';
 
 interface ManagementPageProps {
   properties: Property[];
@@ -58,7 +63,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   const [occupancyOrType, setOccupancyOrType] = useState('Double Sharing Room');
   const [furnishing, setFurnishing] = useState<'Fully Furnished' | 'Semi-Furnished' | 'Unfurnished' | 'Plug & Play Commercial'>('Fully Furnished');
   const [description, setDescription] = useState('');
-  const [imageUrl, setImageUrl] = useState('/src/assets/images/bengaluru_student_pg_1794064061182.jpg');
+  const [imageUrl, setImageUrl] = useState('/images/bengaluru_student_pg_1794064061182.jpg');
 
   // Open modal for Create
   const handleOpenCreate = () => {
@@ -82,7 +87,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     setOccupancyOrType('Single Private Room');
     setFurnishing('Fully Furnished');
     setDescription('Clean, well-maintained space with high speed fiber internet, power backup and security.');
-    setImageUrl('/src/assets/images/bengaluru_student_pg_1794064061182.jpg');
+    setImageUrl('/images/bengaluru_student_pg_1794064061182.jpg');
     setIsModalOpen(true);
   };
 
@@ -436,11 +441,11 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                       const newCat = e.target.value as PropertyCategory;
                       setCategory(newCat);
                       if (newCat === 'Student PG') {
-                        setImageUrl('/src/assets/images/bengaluru_student_pg_1794064061182.jpg');
+                        setImageUrl('/images/bengaluru_student_pg_1794064061182.jpg');
                       } else if (newCat === 'Residential') {
-                        setImageUrl('/src/assets/images/bengaluru_residential_apt_1794064061625.jpg');
+                        setImageUrl('/images/bengaluru_residential_apt_1794064061625.jpg');
                       } else {
-                        setImageUrl('/src/assets/images/bengaluru_commercial_office_1794064061447.jpg');
+                        setImageUrl('/images/bengaluru_commercial_office_1794064061447.jpg');
                       }
                     }}
                     className="w-full p-2 rounded-lg border border-slate-300 bg-white"
@@ -612,6 +617,36 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                       <span className="truncate">{a}</span>
                     </label>
                   ))}
+                </div>
+              </div>
+
+              {/* Image URL & Preview */}
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700 block">Property Image URL</label>
+                <div className="flex gap-3 items-center">
+                  <div className="w-16 h-12 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                    <img
+                      src={resolvePropertyImageUrl(imageUrl, category)}
+                      alt="Preview"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        const catFallback = CATEGORY_FALLBACK_IMAGES[category] || DEFAULT_FALLBACK_IMAGE;
+                        if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                          target.src = DEFAULT_FALLBACK_IMAGE;
+                        } else {
+                          target.src = catFallback;
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                    placeholder="e.g. /images/bengaluru_student_pg_1794064061182.jpg or https://..."
+                    className="flex-1 p-2 rounded-lg border border-slate-300 text-xs font-mono"
+                  />
                 </div>
               </div>
 

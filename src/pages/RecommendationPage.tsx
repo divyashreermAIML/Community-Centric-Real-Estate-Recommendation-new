@@ -19,6 +19,11 @@ import {
   Briefcase,
   Users
 } from 'lucide-react';
+import { 
+  resolvePropertyImageUrl, 
+  CATEGORY_FALLBACK_IMAGES, 
+  DEFAULT_FALLBACK_IMAGE 
+} from '../utils/imageUtils';
 
 interface RecommendationPageProps {
   properties: Property[];
@@ -434,9 +439,18 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                     {/* Thumbnail */}
                     <div className="w-full md:w-44 h-32 rounded-xl overflow-hidden bg-slate-100 shrink-0 relative">
                       <img
-                        src={result.property.imageUrl}
+                        src={resolvePropertyImageUrl(result.property.imageUrl, result.property.category)}
                         alt={result.property.name}
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          const catFallback = CATEGORY_FALLBACK_IMAGES[result.property.category] || DEFAULT_FALLBACK_IMAGE;
+                          if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                            target.src = DEFAULT_FALLBACK_IMAGE;
+                          } else {
+                            target.src = catFallback;
+                          }
+                        }}
                         className="w-full h-full object-cover"
                       />
                       <div className="absolute top-2 left-2 bg-[#144234] text-white text-[11px] font-bold px-2 py-0.5 rounded shadow-xs">

@@ -1,7 +1,9 @@
 import { Property, RecommendationPreferences, VerificationStatus } from '../types/property';
 import { INITIAL_PROPERTIES } from '../data/initialProperties';
+import { resolvePropertyImageUrl } from './imageUtils';
 
-const PROPERTIES_STORAGE_KEY = 'creds_bengaluru_properties_v1';
+const PROPERTIES_STORAGE_KEY = 'creds_bengaluru_properties_v2';
+const LEGACY_STORAGE_KEY = 'creds_bengaluru_properties_v1';
 const PREFERENCES_STORAGE_KEY = 'creds_user_preferences_v1';
 const COMPARE_STORAGE_KEY = 'creds_compare_ids_v1';
 
@@ -24,22 +26,44 @@ export const DEFAULT_PREFERENCES: RecommendationPreferences = {
   }
 };
 
+const sanitizePropertyImages = (props: Property[]): Property[] => {
+  return props.map(p => ({
+    ...p,
+    imageUrl: resolvePropertyImageUrl(p.imageUrl, p.category)
+  }));
+};
+
 export const getStoredProperties = (): Property[] => {
   try {
-    const raw = localStorage.getItem(PROPERTIES_STORAGE_KEY);
+    let raw = localStorage.getItem(PROPERTIES_STORAGE_KEY);
+    // Backward compatibility: migrate from v1 if v2 not yet set
     if (!raw) {
-      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(INITIAL_PROPERTIES));
-      return INITIAL_PROPERTIES;
+      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacyRaw) {
+        raw = legacyRaw;
+      }
     }
+
+    if (!raw) {
+      const sanitizedInitial = sanitizePropertyImages(INITIAL_PROPERTIES);
+      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitizedInitial));
+      return sanitizedInitial;
+    }
+
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(INITIAL_PROPERTIES));
-      return INITIAL_PROPERTIES;
+      const sanitizedInitial = sanitizePropertyImages(INITIAL_PROPERTIES);
+      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitizedInitial));
+      return sanitizedInitial;
     }
-    return parsed;
+
+    const sanitized = sanitizePropertyImages(parsed);
+    // Update storage with sanitized paths
+    localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
+    return sanitized;
   } catch (err) {
     console.error('Failed reading properties from storage', err);
-    return INITIAL_PROPERTIES;
+    return sanitizePropertyImages(INITIAL_PROPERTIES);
   }
 };
 
@@ -57,6 +81,7 @@ export const addProperty = (newPropData: Omit<Property, 'id' | 'createdAt'>): Pr
   const newId = `PROP-BLR-${String(current.length + 1).padStart(3, '0')}`;
   const newProperty: Property = {
     ...newPropData,
+    imageUrl: resolvePropertyImageUrl(newPropData.imageUrl, newPropData.category),
     id: newId,
     createdAt: new Date().toISOString(),
     isCustomAdded: true
@@ -68,7 +93,11 @@ export const addProperty = (newPropData: Omit<Property, 'id' | 'createdAt'>): Pr
 
 export const updateProperty = (updatedProp: Property) => {
   const current = getStoredProperties();
-  const next = current.map(p => (p.id === updatedProp.id ? updatedProp : p));
+  const sanitized = {
+    ...updatedProp,
+    imageUrl: resolvePropertyImageUrl(updatedProp.imageUrl, updatedProp.category)
+  };
+  const next = current.map(p => (p.id === sanitized.id ? sanitized : p));
   saveProperties(next);
 };
 
@@ -85,9 +114,10 @@ export const updateVerificationStatus = (id: string, status: VerificationStatus)
 };
 
 export const resetToDefaultData = (): Property[] => {
-  localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(INITIAL_PROPERTIES));
-  window.dispatchEvent(new CustomEvent('properties-updated', { detail: INITIAL_PROPERTIES }));
-  return INITIAL_PROPERTIES;
+  const sanitized = sanitizePropertyImages(INITIAL_PROPERTIES);
+  localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
+  window.dispatchEvent(new CustomEvent('properties-updated', { detail: sanitized }));
+  return sanitized;
 };
 
 // Preferences Storage
