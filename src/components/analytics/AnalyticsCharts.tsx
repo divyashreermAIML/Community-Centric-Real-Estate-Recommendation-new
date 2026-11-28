@@ -15,6 +15,7 @@ import {
   LineController
 } from 'chart.js';
 import { Property, RecommendationResult } from '../../types/property';
+import { getDatasetCounts } from '../../utils/propertySource';
 
 // Register Chart.js components
 ChartJS.register(
@@ -272,30 +273,23 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ properties, re
       });
     }
 
-    // --- CHART 6: Verification Status Breakdown ---
+    // --- CHART 6: Data Provenance & Verification Breakdown ---
     if (verificationRef.current) {
-      const verCounts = {
-        'Demo Verified': 0,
-        'Academic Dataset': 0,
-        'Pending Audit': 0
-      };
-
-      properties.forEach(p => {
-        if (verCounts[p.verificationStatus] !== undefined) {
-          verCounts[p.verificationStatus]++;
-        } else {
-          verCounts['Pending Audit']++;
-        }
-      });
+      const datasetCounts = getDatasetCounts(properties);
 
       chartInstances.current.verification = new ChartJS(verificationRef.current, {
         type: 'doughnut',
         data: {
-          labels: ['Demo Verified', 'Academic Dataset', 'Pending Audit'],
+          labels: ['Sample Dataset', 'Verified Listing', 'Pending Verification', 'Rejected'],
           datasets: [
             {
-              data: [verCounts['Demo Verified'], verCounts['Academic Dataset'], verCounts['Pending Audit']],
-              backgroundColor: ['#144234', '#3b82f6', '#f59e0b'],
+              data: [
+                datasetCounts.sampleCount,
+                datasetCounts.verifiedCount,
+                datasetCounts.pendingCount,
+                datasetCounts.rejectedCount,
+              ],
+              backgroundColor: ['#f59e0b', '#10b981', '#64748b', '#e11d48'],
               borderWidth: 2,
               borderColor: '#ffffff'
             }
@@ -377,11 +371,11 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ properties, re
         </div>
       </div>
 
-      {/* Chart 6: Verification Status */}
+      {/* Chart 6: Verification Status & Provenance */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
         <div className="mb-4">
-          <h4 className="text-sm font-bold text-slate-900">Verification & Audit Status</h4>
-          <p className="text-xs text-slate-500">Audit classification (Demo data labeled)</p>
+          <h4 className="text-sm font-bold text-slate-900">Data Source & Verification Mix</h4>
+          <p className="text-xs text-slate-500">Sample datasets separated from verified listings</p>
         </div>
         <div className="h-60 flex items-center justify-center">
           <canvas ref={verificationRef} />

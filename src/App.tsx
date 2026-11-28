@@ -3,19 +3,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { Property, RecommendationPreferences, RecommendationResult } from './types/property';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  Property,
+  PropertyCategory,
+  RecommendationPreferences,
+  RecommendationResult,
+} from './types/property';
+import { useAuth } from './context/AuthContext';
+import { derivePreferencesFromUser } from './utils/profilePreferences';
 import { 
   getStoredProperties, 
   getStoredPreferences, 
   getCompareIds, 
   saveCompareIds, 
-  saveStoredPreferences 
+  saveStoredPreferences,
+  fetchPublicPropertiesFromApi
 } from './utils/storage';
 import { calculatePropertySuitability } from './utils/recommendationEngine';
 import { Navbar } from './components/layout/Navbar';
 import { PropertyModal } from './components/common/PropertyModal';
 import { CompareBar } from './components/common/CompareBar';
+import { ProtectedView } from './components/auth/ProtectedView';
 
 // Pages
 import { HomePage } from './pages/HomePage';
@@ -24,21 +33,62 @@ import { RecommendationPage } from './pages/RecommendationPage';
 import { ComparePage } from './pages/ComparePage';
 import { MapPage } from './pages/MapPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { HistoricalInsightsPage } from './pages/HistoricalInsightsPage';
 import { ManagementPage } from './pages/ManagementPage';
+import { AuthPage } from './pages/AuthPage';
+import { ProfilePage } from './pages/ProfilePage';
 
 export default function App() {
+  const { user, isLoading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<string>('home');
   const [properties, setProperties] = useState<Property[]>(getStoredProperties);
   const [preferences, setPreferences] = useState<RecommendationPreferences>(getStoredPreferences);
   const [compareIds, setCompareIds] = useState<string[]>(getCompareIds);
+  const [searchLocalityPreset, setSearchLocalityPreset] = useState<string | undefined>(undefined);
+  const [searchCategoryPreset, setSearchCategoryPreset] = useState<
+    PropertyCategory | 'All' | undefined
+  >(undefined);
 
   // Modal inspection state
   const [modalProperty, setModalProperty] = useState<Property | null>(null);
   const [modalSuitability, setModalSuitability] = useState<RecommendationResult | null>(null);
   const [mapTargetProperty, setMapTargetProperty] = useState<Property | null>(null);
+  const preferencesRef = useRef<RecommendationPreferences>(preferences);
+  preferencesRef.current = preferences;
 
-  // Synchronize state with storage custom events
+  const refreshPublicProperties = useCallback(async () => {
+    try {
+      const latest = await fetchPublicPropertiesFromApi();
+      setProperties(latest);
+    } catch {
+      // Fall back to local cache if backend unavailable
+      setProperties(getStoredProperties());
+    }
+  }, []);
+
+  // Automatically sync signed-in user's persona & preferred locality into MCDA preferences
   useEffect(() => {
+    if (!user) {
+      setSearchLocalityPreset(undefined);
+      setSearchCategoryPreset(undefined);
+      return;
+    }
+    const derived = derivePreferencesFromUser(user, preferencesRef.current);
+    setPreferences(derived);
+    saveStoredPreferences(derived);
+  }, [user?.id, user?.persona, user?.preferredLocality]);
+
+  // If authenticated user lands on auth tab (e.g. session restore or browser nav), route to main explorer (or management portal for owner/admin)
+  useEffect(() => {
+    if (!authLoading && user && activeTab === 'auth') {
+      setActiveTab(user.role === 'owner' || user.role === 'admin' ? 'manage' : 'home');
+    }
+  }, [authLoading, user, activeTab]);
+
+  // Load approved, published properties from backend + synchronize custom events
+  useEffect(() => {
+    refreshPublicProperties();
+
     const handlePropsUpdated = (e: any) => {
       setProperties(e.detail || getStoredProperties());
     };
@@ -58,7 +108,7 @@ export default function App() {
       window.removeEventListener('preferences-updated', handlePrefsUpdated);
       window.removeEventListener('compare-updated', handleCompareUpdated);
     };
-  }, []);
+  }, [refreshPublicProperties]);
 
   // Comparison Handlers
   const handleToggleCompare = (id: string) => {
@@ -68,7 +118,6 @@ export default function App() {
         next = prev.filter(i => i !== id);
       } else {
         if (prev.length >= 4) {
-          alert('You can compare a maximum of 4 properties simultaneously.');
           return prev;
         }
         next = [...prev, id];
@@ -100,8 +149,23 @@ export default function App() {
   };
 
   const handleOpenOnMap = (prop: Property) => {
-    setMapTargetProperty(prop);
+    setMapTargetProperty({ ...prop });
     setActiveTab('map');
+  };
+
+  const handleOpenSearchForLocality = (locality: string) => {
+    setSearchLocalityPreset(locality || 'All Localities');
+    setSearchCategoryPreset('All');
+    setActiveTab('search');
+  };
+
+  const handleOpenSearchWithFilters = (opts: {
+    locality?: string;
+    category?: PropertyCategory | 'All';
+  }) => {
+    setSearchLocalityPreset(opts.locality || 'All Localities');
+    setSearchCategoryPreset(opts.category || 'All');
+    setActiveTab('search');
   };
 
   // Properties currently queued in compare
@@ -121,7 +185,10 @@ export default function App() {
         {activeTab === 'home' && (
           <HomePage
             properties={properties}
+            user={user}
             onNavigate={setActiveTab}
+            onOpenSearchForLocality={handleOpenSearchForLocality}
+            onOpenSearchWithFilters={handleOpenSearchWithFilters}
             onSelectProperty={handleOpenPropertyModal}
             compareIds={compareIds}
             onToggleCompare={handleToggleCompare}
@@ -134,6 +201,10 @@ export default function App() {
             onSelectProperty={handleOpenPropertyModal}
             compareIds={compareIds}
             onToggleCompare={handleToggleCompare}
+            initialLocality={searchLocalityPreset}
+            onClearLocalityPreset={() => setSearchLocalityPreset(undefined)}
+            initialCategory={searchCategoryPreset}
+            onClearCategoryPreset={() => setSearchCategoryPreset(undefined)}
           />
         )}
 
@@ -178,12 +249,52 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'historical' && (
+          <HistoricalInsightsPage />
+        )}
+
         {activeTab === 'manage' && (
-          <ManagementPage
-            properties={properties}
-            onPropertiesChanged={setProperties}
-            onSelectProperty={handleOpenPropertyModal}
-          />
+          <ProtectedView
+            allowedRoles={['owner', 'admin']}
+            sectionName="Property Data Management"
+            sectionDescription="Creating, editing, verifying, or deleting property listings is restricted to verified Property Owners/Agents and Platform Admins."
+            onNavigate={setActiveTab}
+          >
+            <ManagementPage
+              properties={properties}
+              onPropertiesChanged={setProperties}
+              onPublicPropertiesRefresh={refreshPublicProperties}
+              onSelectProperty={handleOpenPropertyModal}
+            />
+          </ProtectedView>
+        )}
+
+        {activeTab === 'auth' && (
+          <AuthPage onNavigate={setActiveTab} />
+        )}
+
+        {activeTab === 'profile' && (
+          <ProtectedView
+            allowedRoles={['user', 'owner', 'admin']}
+            sectionName="User Profile & Account Settings"
+            sectionDescription="Sign in to view and manage your CivicRealms BLR profile, Bengaluru locality preferences, and password settings."
+            onNavigate={setActiveTab}
+          >
+            <ProfilePage
+              onNavigate={setActiveTab}
+              properties={properties}
+              preferences={preferences}
+              onSelectProperty={handleOpenPropertyModal}
+              compareIds={compareIds}
+              onToggleCompare={handleToggleCompare}
+              onOpenSearchForLocality={handleOpenSearchForLocality}
+              onOpenSearchWithFilters={handleOpenSearchWithFilters}
+              onPreferencesSynced={(nextPrefs) => {
+                setPreferences(nextPrefs);
+                saveStoredPreferences(nextPrefs);
+              }}
+            />
+          </ProtectedView>
         )}
       </main>
 

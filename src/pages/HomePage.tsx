@@ -1,6 +1,8 @@
 import React from 'react';
-import { Property } from '../types/property';
+import { Property, PropertyCategory } from '../types/property';
+import type { UserProfile } from '../types/auth';
 import { PropertyCard } from '../components/common/PropertyCard';
+import { getDatasetCounts } from '../utils/propertySource';
 import { 
   Search, 
   Sparkles, 
@@ -11,12 +13,22 @@ import {
   Layers, 
   ArrowRight,
   TrendingUp,
-  GraduationCap
+  GraduationCap,
+  Home,
+  Briefcase,
+  History,
+  User as UserIcon
 } from 'lucide-react';
 
 interface HomePageProps {
   properties: Property[];
+  user?: UserProfile | null;
   onNavigate: (tab: string) => void;
+  onOpenSearchForLocality?: (locality: string) => void;
+  onOpenSearchWithFilters?: (opts: {
+    locality?: string;
+    category?: PropertyCategory | 'All';
+  }) => void;
   onSelectProperty: (prop: Property) => void;
   compareIds: string[];
   onToggleCompare: (id: string) => void;
@@ -24,11 +36,15 @@ interface HomePageProps {
 
 export const HomePage: React.FC<HomePageProps> = ({
   properties,
+  user,
   onNavigate,
+  onOpenSearchForLocality,
+  onOpenSearchWithFilters,
   onSelectProperty,
   compareIds,
   onToggleCompare
 }) => {
+  const { sampleCount, verifiedCount } = getDatasetCounts(properties);
   // Select 3 featured properties across Student PG, Residential, Commercial
   const featured = [
     properties.find(p => p.category === 'Student PG') || properties[0],
@@ -36,8 +52,73 @@ export const HomePage: React.FC<HomePageProps> = ({
     properties.find(p => p.category === 'Commercial') || properties[2]
   ].filter(Boolean) as Property[];
 
+  const residentialCount = properties.filter(p => p.category === 'Residential').length;
+  const commercialCount = properties.filter(p => p.category === 'Commercial').length;
+  const studentPgCount = properties.filter(p => p.category === 'Student PG').length;
+
+  const openCategorySearch = (category: PropertyCategory | 'All') => {
+    if (onOpenSearchWithFilters) {
+      onOpenSearchWithFilters({ locality: 'All Localities', category });
+    } else {
+      onNavigate('search');
+    }
+  };
+
   return (
-    <div className="space-y-16 pb-16">
+    <div className="space-y-12 pb-16">
+      {/* Signed-in Role vs Persona Context Bar */}
+      {user && (
+        <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold text-slate-900">Welcome, {user.fullName}</span>
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[11px]">
+                  Role: {user.role === 'user' ? 'Property Seeker (Full Catalog)' : user.role}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#144234] border border-emerald-200 text-[11px] font-medium">
+                  Persona Preset: {user.persona}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Your {user.persona} persona only personalizes MCDA recommendation defaults — you have full access to Residential, Commercial, PG, Compare, Map, and Historical Rental Insights.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openCategorySearch('Residential')}
+                className="px-3 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Residential ({residentialCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => openCategorySearch('Commercial')}
+                className="px-3 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Commercial ({commercialCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => openCategorySearch('Student PG')}
+                className="px-3 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Student PG ({studentPgCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                className="px-3 py-1.5 rounded-lg bg-[#144234]/10 hover:bg-[#144234]/15 text-xs font-semibold text-[#144234] flex items-center gap-1"
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+                <span>Profile</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Hero Section */}
       <section className="relative bg-gradient-to-b from-[#144234]/5 to-transparent pt-8 pb-12 rounded-3xl border border-[#144234]/10 overflow-hidden">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -89,9 +170,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               {/* Trust & Academic Project Metrics */}
               <div className="pt-4 border-t border-slate-200/80 grid grid-cols-3 gap-4 text-xs">
                 <div>
-                  <span className="text-[11px] text-slate-400 block uppercase font-medium">Sample Dataset</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-medium">Property Catalog</span>
                   <span className="text-base font-bold font-mono text-slate-900 tabular-nums">
-                    {properties.length} Verified Entries
+                    {sampleCount} Sample · {verifiedCount} Verified
                   </span>
                 </div>
                 <div>
@@ -136,6 +217,106 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
           </div>
+        </div>
+      </section>
+
+      {/* Explore Complete Catalog by Category & Tool */}
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+              Explore All Property Categories & Decision Tools
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Unrestricted access to apartments, independent houses, offices, coworking, retail shops, PGs, and 2022 historical market insights
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <button
+            type="button"
+            onClick={() => openCategorySearch('Residential')}
+            className="text-left p-4 bg-white rounded-2xl border border-slate-200 hover:border-[#144234] hover:shadow-xs transition-all group space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-8 h-8 rounded-lg bg-[#144234]/10 text-[#144234] flex items-center justify-center">
+                <Home className="w-4 h-4" />
+              </div>
+              <span className="text-[11px] font-mono font-bold text-[#144234]">
+                {residentialCount} listings
+              </span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 group-hover:text-[#144234]">
+              Residential Search
+            </div>
+            <p className="text-[11px] text-slate-500">
+              1/2/3 BHK apartments, studios & independent houses across Bengaluru.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCategorySearch('Commercial')}
+            className="text-left p-4 bg-white rounded-2xl border border-slate-200 hover:border-[#144234] hover:shadow-xs transition-all group space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-800 flex items-center justify-center">
+                <Briefcase className="w-4 h-4" />
+              </div>
+              <span className="text-[11px] font-mono font-bold text-teal-800">
+                {commercialCount} listings
+              </span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 group-hover:text-[#144234]">
+              Commercial Search
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Tech offices, managed coworking suites & retail shop spaces.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCategorySearch('Student PG')}
+            className="text-left p-4 bg-white rounded-2xl border border-slate-200 hover:border-[#144234] hover:shadow-xs transition-all group space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                <GraduationCap className="w-4 h-4" />
+              </div>
+              <span className="text-[11px] font-mono font-bold text-emerald-700">
+                {studentPgCount} listings
+              </span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 group-hover:text-[#144234]">
+              PG & Student Housing
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Co-living residences, hostels & student rooms near college hubs.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('historical')}
+            className="text-left p-4 bg-white rounded-2xl border border-slate-200 hover:border-[#144234] hover:shadow-xs transition-all group space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-800 flex items-center justify-center">
+                <History className="w-4 h-4" />
+              </div>
+              <span className="text-[11px] font-mono font-bold text-amber-800">
+                879 records
+              </span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 group-hover:text-[#144234]">
+              Historical Insights
+            </div>
+            <p className="text-[11px] text-slate-500">
+              2022 Bengaluru rental distributions by locality, BHK & furnishing.
+            </p>
+          </button>
         </div>
       </section>
 
@@ -287,7 +468,13 @@ export const HomePage: React.FC<HomePageProps> = ({
           ].map((loc, idx) => (
             <div 
               key={idx}
-              onClick={() => onNavigate('search')}
+              onClick={() => {
+                if (onOpenSearchForLocality) {
+                  onOpenSearchForLocality(loc.name);
+                } else {
+                  onNavigate('search');
+                }
+              }}
               className="p-3 bg-white rounded-xl border border-slate-200/80 hover:border-[#144234] hover:shadow-xs transition-all cursor-pointer group"
             >
               <div className="text-xs font-bold text-slate-900 group-hover:text-[#144234] transition-colors">

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Property, RecommendationPreferences } from '../types/property';
 import { calculatePropertySuitability } from '../utils/recommendationEngine';
+import { getPropertySourceInfo } from '../utils/propertySource';
 import { 
   GitCompare, 
   Trash2, 
@@ -11,6 +12,9 @@ import {
   Train, 
   MapPin, 
   ShieldCheck, 
+  Database,
+  Clock,
+  AlertCircle,
   Info,
   Building
 } from 'lucide-react';
@@ -225,7 +229,10 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono">
-                          Deposit: ₹{property.deposit.toLocaleString('en-IN')}
+                          Deposit:{' '}
+                          {!Number.isFinite(property.deposit) || property.deposit < 0
+                            ? 'Unknown'
+                            : `₹${property.deposit.toLocaleString('en-IN')}`}
                         </div>
                       </td>
                     );
@@ -257,7 +264,9 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          Rank #{suitability.rank} in profile
+                          {suitability.matchType === 'over_budget_alternative'
+                            ? `Over Budget (+₹${suitability.budgetExcessAmount.toLocaleString('en-IN')})`
+                            : suitability.mismatchReasons[0] || 'Eligible under active criteria'}
                         </div>
                       </td>
                     );
@@ -316,26 +325,43 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 {/* 6. Community Score */}
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Community Livability Score</td>
-                  {scoredProps.map(({ property }) => {
-                    const isBest = property.communityScore === maxCommunity;
+                  {scoredProps.map(({ property, suitability }) => {
+                    const isBest =
+                      !suitability.breakdown.community.isUnknown &&
+                      property.communityScore === maxCommunity;
                     return (
                       <td key={property.id} className="p-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono tabular-nums font-bold text-base text-slate-900">
-                            {property.communityScore}
-                          </span>
-                          <span className="text-slate-400">/100</span>
-                          {isBest && (
-                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
-                              Top Rated
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
-                          <div>Safety: {property.communityBreakdown.safetyAndLighting}/100</div>
-                          <div>Walkability: {property.communityBreakdown.walkabilityAndTransit}/100</div>
-                          <div>Social: {property.communityBreakdown.socialAndDining}/100</div>
-                        </div>
+                        {suitability.breakdown.community.isUnknown ? (
+                          <div className="text-xs font-semibold text-amber-800">
+                            Unknown / Unavailable
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono tabular-nums font-bold text-base text-slate-900">
+                                {property.communityScore}
+                              </span>
+                              <span className="text-slate-400">/100</span>
+                              {isBest && (
+                                <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+                                  Top Rated
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-amber-800 font-medium mt-0.5">
+                              {suitability.communityDataStatus === 'sample'
+                                ? 'Illustrative Sample Score'
+                                : suitability.communityDataStatus === 'verified'
+                                  ? 'Verified Measurement'
+                                  : 'Pending Verification'}
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
+                              <div>Safety: {property.communityBreakdown.safetyAndLighting}/100</div>
+                              <div>Walkability: {property.communityBreakdown.walkabilityAndTransit}/100</div>
+                              <div>Social: {property.communityBreakdown.socialAndDining}/100</div>
+                            </div>
+                          </>
+                        )}
                       </td>
                     );
                   })}
@@ -379,20 +405,58 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   ))}
                 </tr>
 
-                {/* 9. Verification Status */}
+                {/* 9. Verification & Data Source */}
                 <tr className="hover:bg-slate-50/50">
-                  <td className="p-4 font-semibold text-slate-700">Verification Status</td>
-                  {scoredProps.map(({ property }) => (
-                    <td key={property.id} className="p-4">
-                      <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#059669]" />
-                        <span>{property.verificationStatus}</span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-1">
-                        Demo Research Data
-                      </div>
-                    </td>
-                  ))}
+                  <td className="p-4 font-semibold text-slate-700">Verification & Data Source</td>
+                  {scoredProps.map(({ property }) => {
+                    const sourceInfo = getPropertySourceInfo(property);
+                    const updatedDate = sourceInfo.lastUpdatedAt
+                      ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })
+                      : '';
+                    return (
+                      <td key={property.id} className="p-4 space-y-1">
+                        <div
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                            sourceInfo.verificationTone === 'verified'
+                              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                              : sourceInfo.verificationTone === 'rejected'
+                                ? 'text-rose-800 bg-rose-50 border-rose-200'
+                                : 'text-amber-800 bg-amber-50 border-amber-200'
+                          }`}
+                        >
+                          {sourceInfo.verificationTone === 'verified' ? (
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#059669]" />
+                          ) : sourceInfo.verificationTone === 'sample' ? (
+                            <Database className="w-3.5 h-3.5 text-amber-700" />
+                          ) : sourceInfo.verificationTone === 'rejected' ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5 text-amber-700" />
+                          )}
+                          <span>{sourceInfo.badgeLabel}</span>
+                        </div>
+                        <div
+                          className={`text-[11px] font-medium ${
+                            sourceInfo.isSample
+                              ? 'text-amber-800'
+                              : sourceInfo.isVerifiedListing
+                                ? 'text-emerald-700'
+                                : 'text-slate-600'
+                          }`}
+                        >
+                          {sourceInfo.sourceLabel}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {sourceInfo.sourceName}
+                          {updatedDate ? ` · Updated ${updatedDate}` : ''}
+                        </div>
+                      </td>
+                    );
+                  })}
                 </tr>
 
                 {/* 10. Direct Action */}

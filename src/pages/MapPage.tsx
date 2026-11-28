@@ -1,13 +1,21 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Property, PropertyCategory } from '../types/property';
 import { LeafletMap } from '../components/map/LeafletMap';
 import { BENGALURU_LOCALITIES } from '../data/initialProperties';
-import { MapPin, Building, Train, ShieldCheck, ArrowUpRight, Filter } from 'lucide-react';
+import { MapPin, Building, Train, ShieldCheck, ArrowUpRight, Filter, Database, Clock } from 'lucide-react';
 import { 
   resolvePropertyImageUrl, 
   CATEGORY_FALLBACK_IMAGES, 
   DEFAULT_FALLBACK_IMAGE 
 } from '../utils/imageUtils';
+import {
+  getPropertySourceInfo,
+  isApprovedPublicProperty,
+} from '../utils/propertySource';
+import {
+  normalizePropertyCategory,
+  propertyMatchesLocality,
+} from '../utils/amenities';
 
 interface MapPageProps {
   properties: Property[];
@@ -24,19 +32,64 @@ export const MapPage: React.FC<MapPageProps> = ({
   const [selectedLocality, setSelectedLocality] = useState('All Localities');
   const [activeProperty, setActiveProperty] = useState<Property | null>(externalSelectedProp || null);
 
+  // Approved public properties only
+  const publicProperties = useMemo(
+    () => properties.filter(isApprovedPublicProperty),
+    [properties]
+  );
+
+  // Keep Location Inspector synchronized when external selectedProperty changes
+  useEffect(() => {
+    if (!externalSelectedProp) {
+      setActiveProperty(null);
+      return;
+    }
+    const matched = publicProperties.find(p => p.id === externalSelectedProp.id) || (isApprovedPublicProperty(externalSelectedProp) ? externalSelectedProp : null);
+    setActiveProperty(matched);
+    if (matched && selectedCategory !== 'All' && matched.category !== selectedCategory) {
+      setSelectedCategory('All');
+    }
+    if (
+      matched &&
+      selectedLocality !== 'All Localities' &&
+      !propertyMatchesLocality(matched, selectedLocality)
+    ) {
+      setSelectedLocality('All Localities');
+    }
+  }, [externalSelectedProp, publicProperties]);
+
+  // Refresh activeProperty metadata if properties list reloads
+  useEffect(() => {
+    setActiveProperty(prev => {
+      if (!prev) return null;
+      return publicProperties.find(p => p.id === prev.id) || null;
+    });
+  }, [publicProperties]);
+
   // Filter properties
   const filteredProperties = useMemo(() => {
-    return properties.filter(p => {
-      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
-      if (selectedLocality !== 'All Localities' && p.locality.toLowerCase() !== selectedLocality.toLowerCase()) return false;
+    const normalizedCat =
+      selectedCategory === 'All' ? null : normalizePropertyCategory(selectedCategory);
+    return publicProperties.filter(p => {
+      if (normalizedCat && p.category !== normalizedCat) return false;
+      if (
+        selectedLocality !== 'All Localities' &&
+        !propertyMatchesLocality(p, selectedLocality)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [properties, selectedCategory, selectedLocality]);
+  }, [publicProperties, selectedCategory, selectedLocality]);
 
-  const handleSelectFromMap = (prop: Property) => {
+  const handleSelectFromMap = useCallback((prop: Property) => {
     setActiveProperty(prop);
     onSelectProperty(prop);
-  };
+  }, [onSelectProperty]);
+
+  const handleInspectFromMap = useCallback((prop: Property) => {
+    setActiveProperty(prop);
+  }, []);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pb-16">
@@ -95,6 +148,7 @@ export const MapPage: React.FC<MapPageProps> = ({
           <LeafletMap
             properties={filteredProperties}
             onSelectProperty={handleSelectFromMap}
+            onInspectProperty={handleInspectFromMap}
             selectedProperty={activeProperty}
             height="580px"
           />
@@ -117,6 +171,16 @@ export const MapPage: React.FC<MapPageProps> = ({
           </div>
 
           {activeProperty ? (
+            (() => {
+              const sourceInfo = getPropertySourceInfo(activeProperty);
+              const updatedLabel = sourceInfo.lastUpdatedAt
+                ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : '';
+              return (
             <div className="space-y-4 animate-in fade-in duration-150">
               <div className="relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
                 <img
@@ -136,6 +200,22 @@ export const MapPage: React.FC<MapPageProps> = ({
                 />
                 <div className="absolute top-2 left-2 bg-[#144234] text-white text-[10px] font-bold px-2 py-0.5 rounded">
                   {activeProperty.category}
+                </div>
+                <div
+                  className={`absolute top-2 right-2 text-[10px] font-semibold px-2 py-0.5 rounded border shadow-xs flex items-center gap-1 ${
+                    sourceInfo.verificationTone === 'verified'
+                      ? 'bg-emerald-50/95 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50/95 text-amber-900 border-amber-200'
+                  }`}
+                >
+                  {sourceInfo.verificationTone === 'verified' ? (
+                    <ShieldCheck className="w-3 h-3 text-[#059669]" />
+                  ) : sourceInfo.verificationTone === 'sample' ? (
+                    <Database className="w-3 h-3 text-amber-700" />
+                  ) : (
+                    <Clock className="w-3 h-3 text-amber-700" />
+                  )}
+                  <span>{sourceInfo.badgeLabel}</span>
                 </div>
               </div>
 
@@ -173,6 +253,18 @@ export const MapPage: React.FC<MapPageProps> = ({
                     {activeProperty.transport.nearestMetroStation} ({activeProperty.transport.distanceToMetroKm} km)
                   </span>
                 </div>
+                <div className="flex justify-between pt-1.5 border-t border-slate-200/70">
+                  <span className="text-slate-500">Data Source:</span>
+                  <span className="font-medium text-slate-800 truncate max-w-[180px] text-right" title={sourceInfo.sourceName}>
+                    {sourceInfo.sourceLabel}
+                  </span>
+                </div>
+                {updatedLabel && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Last Updated:</span>
+                    <span className="font-mono text-slate-700">{updatedLabel}</span>
+                  </div>
+                )}
               </div>
 
               <button
@@ -183,6 +275,8 @@ export const MapPage: React.FC<MapPageProps> = ({
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
+              );
+            })()
           ) : (
             <div className="p-6 text-center text-xs text-slate-500 space-y-2">
               <Building className="w-8 h-8 text-slate-300 mx-auto" />

@@ -5,6 +5,9 @@ import {
   MapPin, 
   Train, 
   ShieldCheck, 
+  Clock,
+  Database,
+  AlertCircle,
   Check, 
   Plus, 
   ArrowUpRight,
@@ -15,6 +18,7 @@ import {
   CATEGORY_FALLBACK_IMAGES, 
   DEFAULT_FALLBACK_IMAGE 
 } from '../../utils/imageUtils';
+import { getPropertySourceInfo } from '../../utils/propertySource';
 
 interface PropertyCardProps {
   property: Property;
@@ -37,6 +41,14 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
 }) => {
   const [imgFailedCompletely, setImgFailedCompletely] = useState(false);
   const resolvedSrc = resolvePropertyImageUrl(property.imageUrl, property.category);
+  const sourceInfo = getPropertySourceInfo(property);
+  const formattedUpdated = sourceInfo.lastUpdatedAt
+    ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '';
 
   // Category specific icon & color hint
   const categoryLabels = {
@@ -85,10 +97,26 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </div>
         )}
 
-        {/* Verification Status Pill - clearly labelled as demo data per prompt */}
-        <div className="absolute top-3 right-3 bg-white/95 backdrop-blur-xs text-slate-700 text-[11px] font-medium px-2 py-0.5 rounded border border-slate-200/80 shadow-xs flex items-center gap-1">
-          <ShieldCheck className="w-3 h-3 text-[#059669]" />
-          <span>{property.verificationStatus}</span>
+        {/* Verification & Data Provenance Badge (Samples are never labeled as Verified) */}
+        <div
+          className={`absolute top-3 right-3 backdrop-blur-xs text-[11px] font-semibold px-2 py-0.5 rounded border shadow-xs flex items-center gap-1 ${
+            sourceInfo.verificationTone === 'verified'
+              ? 'bg-emerald-50/95 text-emerald-800 border-emerald-200'
+              : sourceInfo.verificationTone === 'rejected'
+                ? 'bg-rose-50/95 text-rose-800 border-rose-200'
+                : 'bg-amber-50/95 text-amber-900 border-amber-200'
+          }`}
+        >
+          {sourceInfo.verificationTone === 'verified' ? (
+            <ShieldCheck className="w-3 h-3 text-[#059669]" />
+          ) : sourceInfo.verificationTone === 'sample' ? (
+            <Database className="w-3 h-3 text-amber-700" />
+          ) : sourceInfo.verificationTone === 'rejected' ? (
+            <AlertCircle className="w-3 h-3 text-rose-600" />
+          ) : (
+            <Clock className="w-3 h-3 text-amber-700" />
+          )}
+          <span>{sourceInfo.badgeLabel}</span>
         </div>
 
         {/* Bottom image overlay gradient with rent */}
@@ -175,6 +203,27 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               {scoreBreakdownSnippet}
             </div>
           )}
+
+          {/* Provenance & Last Updated Strip */}
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 mb-2">
+            <span
+              className={`font-medium truncate ${
+                sourceInfo.isSample
+                  ? 'text-amber-800'
+                  : sourceInfo.isVerifiedListing
+                    ? 'text-emerald-700'
+                    : 'text-slate-600'
+              }`}
+              title={sourceInfo.sourceName}
+            >
+              Source: {sourceInfo.sourceLabel}
+            </span>
+            {formattedUpdated && (
+              <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                Updated {formattedUpdated}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Footer Actions */}

@@ -1,6 +1,40 @@
 export type PropertyCategory = 'Student PG' | 'Residential' | 'Commercial';
 
-export type VerificationStatus = 'Demo Verified' | 'Pending Audit' | 'Academic Dataset';
+export type VerificationStatus =
+  | 'Demo Verified'
+  | 'Pending Audit'
+  | 'Academic Dataset'
+  | 'Verified'
+  | 'Rejected';
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'changes_requested';
+
+export type DataSourceType = 'sample' | 'verified' | 'aggregate';
+
+export type PropertySourceCategory =
+  | 'sample_dataset'
+  | 'historical_dataset'
+  | 'owner_submitted'
+  | 'agent_submitted'
+  | 'verified_source';
+
+export interface PropertySourceDetails {
+  sourceCategory: PropertySourceCategory;
+  sourceName: string;
+  submitterType?:
+    | 'system_sample'
+    | 'historical_dataset'
+    | 'owner'
+    | 'agent'
+    | 'verified_partner';
+  referenceOrReraId?: string;
+  sourceUrl?: string;
+  datasetDate?: string;
+  communityDataStatus?: 'measured' | 'unknown';
+  verificationNotes?: string;
+  lastVerifiedAt?: string;
+  lastUpdatedAt?: string;
+}
 
 export interface TransportDetails {
   metroConnectivity: boolean;
@@ -8,6 +42,7 @@ export interface TransportDetails {
   distanceToMetroKm: number;
   busStopProximity: string;
   cabsAvailability: 'High' | 'Moderate' | 'Good';
+  transportDataStatus?: 'measured' | 'unknown';
 }
 
 export interface CommunityBreakdown {
@@ -16,16 +51,41 @@ export interface CommunityBreakdown {
   socialAndDining: number; // 0 - 100
   civicInfrastructure: number; // 0 - 100
   noiseAndCleanliness: number; // 0 - 100
+  status?: 'measured' | 'unknown';
+}
+
+export interface HistoricalDatasetMetadata {
+  isHistorical: true;
+  availabilityStatus: 'historical_not_available';
+  sourceFile: string;
+  datasetCity: string;
+  postedOn: string;
+  bhk: number;
+  sizeSqFt: number;
+  floor: string;
+  areaType: string;
+  areaLocality: string;
+  furnishingStatus: string;
+  tenantPreferred: string;
+  bathrooms: number;
+  pointOfContact: string;
+  coordinatesAvailable: false;
+  communityDataStatus: 'unknown';
+  amenitiesAvailable: false;
+  depositAvailable: false;
+  imageAvailable: false;
 }
 
 export interface PropertySpecs {
   areaSqFt: number;
   occupancyOrType: string;
   furnishing: 'Fully Furnished' | 'Semi-Furnished' | 'Unfurnished' | 'Plug & Play Commercial';
+  historicalDataset?: HistoricalDatasetMetadata;
 }
 
 export interface Property {
   id: string;
+  ownerId?: string | null;
   name: string;
   category: PropertyCategory;
   location: string; // e.g. "Koramangala 4th Block"
@@ -39,13 +99,28 @@ export interface Property {
   communityScore: number; // 0 - 100 aggregate
   communityBreakdown: CommunityBreakdown;
   verificationStatus: VerificationStatus;
+  approvalStatus?: ApprovalStatus;
+  isPublished?: boolean;
+  isPrivate?: boolean;
+  dataSourceType?: DataSourceType;
+  isSample?: boolean;
+  sourceDetails?: PropertySourceDetails;
   coordinates: [number, number]; // [lat, lng]
   imageUrl: string;
   description: string;
   specs: PropertySpecs;
   createdAt: string;
+  updatedAt?: string;
   isCustomAdded?: boolean;
 }
+
+export type PreferredBhkOption = 'Any' | '1 BHK' | '2 BHK' | '3 BHK' | '3+ BHK';
+
+export type PreferredFurnishingOption =
+  | 'Any'
+  | 'Furnished'
+  | 'Semi-Furnished'
+  | 'Unfurnished';
 
 export interface RecommendationPreferences {
   userType: 'Student' | 'Working Professional' | 'Family' | 'Startup / Business';
@@ -57,7 +132,9 @@ export interface RecommendationPreferences {
   requiredAmenities: string[];
   requiresMetro: boolean;
   minCommunityScore: number;
-  // Dynamic factor weights (must sum to 100)
+  preferredBhk?: PreferredBhkOption;
+  preferredFurnishing?: PreferredFurnishingOption;
+  // Dynamic factor weights (normalized automatically)
   weights: {
     budget: number; // default 30
     location: number; // default 25
@@ -68,7 +145,8 @@ export interface RecommendationPreferences {
 }
 
 export interface ScoreSubFactor {
-  rawScore: number; // 0-100
+  rawScore: number | null; // 0-100 when evaluated, null when data is unknown/unavailable
+  isUnknown?: boolean;
   weightPercentage: number;
   weightedContribution: number;
   explanation: string;
@@ -78,6 +156,21 @@ export interface RecommendationResult {
   property: Property;
   suitabilityScore: number; // 0-100
   rank: number;
+  matchType: 'exact' | 'over_budget_alternative' | 'partial_alternative';
+  budgetStatus: 'within_budget' | 'below_min_budget' | 'over_budget' | 'unknown';
+  budgetExcessAmount: number;
+  budgetExcessPercent: number;
+  extractedBhk: number | null;
+  propertyTypeLabel: string;
+  bhkMatch: boolean;
+  furnishingMatch: boolean;
+  communityThresholdMet: boolean;
+  communityDataStatus: 'sample' | 'verified' | 'pending' | 'unknown';
+  communityStatusLabel: string;
+  unknownFactors: string[];
+  evaluatedFactors: string[];
+  rankingReasons: string[];
+  mismatchReasons: string[];
   breakdown: {
     budget: ScoreSubFactor;
     location: ScoreSubFactor;

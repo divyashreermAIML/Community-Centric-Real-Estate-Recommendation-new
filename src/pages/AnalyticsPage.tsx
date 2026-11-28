@@ -3,6 +3,7 @@ import { Property, RecommendationPreferences } from '../types/property';
 import { AnalyticsCharts } from '../components/analytics/AnalyticsCharts';
 import { rankProperties } from '../utils/recommendationEngine';
 import { BENGALURU_LOCALITIES } from '../data/initialProperties';
+import { getDatasetCounts, getPropertySourceInfo } from '../utils/propertySource';
 import { 
   BarChart3, 
   Building2, 
@@ -47,6 +48,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
   const avgCommunityScore = totalCount > 0
     ? (activeProperties.reduce((acc, p) => acc + p.communityScore, 0) / totalCount).toFixed(1)
     : '0';
+
+  const datasetCounts = useMemo(
+    () => getDatasetCounts(activeProperties),
+    [activeProperties]
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8 pb-16">
@@ -166,12 +172,16 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
 
       {/* Dataset Summary Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-        <div className="flex justify-between items-center">
+        <div className="flex flex-wrap justify-between items-center gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Micro-Market Dataset Overview</h3>
-            <p className="text-xs text-slate-500">Tabular snapshot of active properties across metrics</p>
+            <p className="text-xs text-slate-500">
+              Tabular snapshot with explicit data source provenance ({datasetCounts.sampleCount} Sample · {datasetCounts.verifiedCount} Verified · {datasetCounts.pendingCount} Pending)
+            </p>
           </div>
-          <span className="text-xs font-mono text-slate-400 font-medium">{activeProperties.length} records</span>
+          <span className="text-xs font-mono text-slate-500 font-medium">
+            {activeProperties.length} records
+          </span>
         </div>
 
         <div className="overflow-x-auto">
@@ -184,31 +194,54 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
                 <th className="py-2.5 px-3">Monthly Rent</th>
                 <th className="py-2.5 px-3">Transit Hub</th>
                 <th className="py-2.5 px-3">Community Score</th>
-                <th className="py-2.5 px-3">Verification</th>
+                <th className="py-2.5 px-3">Data Source & Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {activeProperties.map(p => (
-                <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                  <td className="py-2.5 px-3 font-semibold text-slate-900">{p.name}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{p.category}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{p.locality}</td>
-                  <td className="py-2.5 px-3 font-mono font-bold text-[#144234]">
-                    ₹{p.rent.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-500">
-                    {p.distance} km to {p.nearestHub}
-                  </td>
-                  <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
-                    {p.communityScore}/100
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span className="text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
-                      {p.verificationStatus}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+              {activeProperties.map(p => {
+                const sourceInfo = getPropertySourceInfo(p);
+                const updatedDate = sourceInfo.lastUpdatedAt
+                  ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })
+                  : '';
+                return (
+                  <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">{p.name}</td>
+                    <td className="py-2.5 px-3 text-slate-600">{p.category}</td>
+                    <td className="py-2.5 px-3 text-slate-600">{p.locality}</td>
+                    <td className="py-2.5 px-3 font-mono font-bold text-[#144234]">
+                      ₹{p.rent.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-500">
+                      {p.distance} km to {p.nearestHub}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                      {p.communityScore}/100
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-col gap-0.5">
+                        <span
+                          className={`inline-block w-fit text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            sourceInfo.verificationTone === 'verified'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : sourceInfo.verificationTone === 'rejected'
+                                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-200'
+                          }`}
+                        >
+                          {sourceInfo.badgeLabel}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {sourceInfo.sourceLabel}{updatedDate ? ` · ${updatedDate}` : ''}
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

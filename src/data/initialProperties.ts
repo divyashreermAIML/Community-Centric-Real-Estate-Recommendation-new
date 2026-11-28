@@ -1,6 +1,8 @@
-import { Property } from '../types/property';
+import type { Property } from '../types/property.ts';
 
-export const INITIAL_PROPERTIES: Property[] = [
+const PENDING_SAMPLE_IDS = new Set(['PROP-BLR-004', 'PROP-BLR-009']);
+
+const RAW_SAMPLE_PROPERTIES: Property[] = [
   // 1. Student PG - Koramangala
   {
     id: 'PROP-BLR-001',
@@ -633,6 +635,31 @@ export const INITIAL_PROPERTIES: Property[] = [
   }
 ];
 
+export const INITIAL_PROPERTIES: Property[] = RAW_SAMPLE_PROPERTIES.map((prop) => {
+  const isPendingSample = PENDING_SAMPLE_IDS.has(prop.id);
+  const lastUpdatedAt = prop.updatedAt || prop.createdAt;
+  return {
+    ...prop,
+    ownerId: null,
+    approvalStatus: isPendingSample ? 'pending' : 'approved',
+    isPublished: !isPendingSample,
+    isPrivate: false,
+    dataSourceType: 'sample',
+    isSample: true,
+    isCustomAdded: false,
+    updatedAt: lastUpdatedAt,
+    sourceDetails: {
+      sourceCategory: 'sample_dataset',
+      sourceName: 'CivicRealms Bengaluru Academic Sample Dataset',
+      submitterType: 'system_sample',
+      verificationNotes: isPendingSample
+        ? 'Illustrative Bengaluru sample listing held in Pending Audit state for moderation review.'
+        : 'Illustrative Bengaluru academic sample record (not a verified real-world listing).',
+      lastUpdatedAt,
+    },
+  };
+});
+
 export const BENGALURU_LOCALITIES = [
   'All Localities',
   'Koramangala',
@@ -644,7 +671,9 @@ export const BENGALURU_LOCALITIES = [
   'Jayanagar',
   'Bellandur',
   'Rajajinagar',
-  'Hebbal'
+  'Hebbal',
+  'BTM Layout',
+  'Marathahalli'
 ];
 
 export const ALL_AVAILABLE_AMENITIES = [

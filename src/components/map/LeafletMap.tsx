@@ -6,23 +6,250 @@ import {
   CATEGORY_FALLBACK_IMAGES, 
   DEFAULT_FALLBACK_IMAGE 
 } from '../../utils/imageUtils';
+import {
+  getPropertySourceInfo,
+  isApprovedPublicProperty,
+} from '../../utils/propertySource';
 
 interface LeafletMapProps {
   properties: Property[];
   onSelectProperty: (property: Property) => void;
+  onInspectProperty?: (property: Property) => void;
   selectedProperty?: Property | null;
   height?: string;
+}
+
+const APPROVED_LOCAL_IMAGE_PATH = /^\/images\/[a-zA-Z0-9][a-zA-Z0-9/._-]*$/;
+
+export function sanitizePopupImageUrl(
+  rawUrl?: string | null,
+  category?: Property['category'] | string
+): string {
+  const categoryFallback =
+    (category && CATEGORY_FALLBACK_IMAGES[category]) || DEFAULT_FALLBACK_IMAGE;
+  const candidate = resolvePropertyImageUrl(rawUrl, category).trim();
+
+  if (!candidate) {
+    return categoryFallback;
+  }
+
+  // Allow only approved local /images/ paths without traversal or query/fragment injection
+  if (
+    candidate.startsWith('/images/') &&
+    !candidate.startsWith('//') &&
+    !candidate.includes('..') &&
+    !candidate.includes('\\') &&
+    APPROVED_LOCAL_IMAGE_PATH.test(candidate)
+  ) {
+    return candidate;
+  }
+
+  // Allow only explicit http: or https: URLs
+  if (!candidate.startsWith('//')) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.href;
+      }
+    } catch {
+      return categoryFallback;
+    }
+  }
+
+  return categoryFallback;
+}
+
+function buildMarkerIconElement(
+  config: { bg: string; label: string },
+  rent: number
+): HTMLDivElement {
+  const badge = document.createElement('div');
+  badge.style.backgroundColor = config.bg;
+  badge.style.color = '#ffffff';
+  badge.style.fontWeight = '700';
+  badge.style.fontSize = '11px';
+  badge.style.fontFamily = "'Plus Jakarta Sans', sans-serif";
+  badge.style.padding = '4px 8px';
+  badge.style.borderRadius = '6px';
+  badge.style.boxShadow = '0 4px 10px rgba(0,0,0,0.25)';
+  badge.style.display = 'inline-flex';
+  badge.style.alignItems = 'center';
+  badge.style.gap = '4px';
+  badge.style.border = '2px solid #ffffff';
+  badge.style.whiteSpace = 'nowrap';
+  badge.style.cursor = 'pointer';
+
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = config.label;
+
+  const rentSpan = document.createElement('span');
+  rentSpan.style.opacity = '0.9';
+  rentSpan.style.fontFamily = 'monospace';
+  rentSpan.textContent = `₹${(Number(rent || 0) / 1000).toFixed(0)}k`;
+
+  badge.append(labelSpan, rentSpan);
+  return badge;
+}
+
+export function buildSafePopupElement(
+  property: Property,
+  onSelectProperty: (property: Property) => void
+): HTMLDivElement {
+  const container = document.createElement('div');
+  container.style.fontFamily = "'Plus Jakarta Sans', sans-serif";
+  container.style.minWidth = '240px';
+  container.style.maxWidth = '280px';
+  container.style.padding = '12px';
+
+  const imageWrapper = document.createElement('div');
+  imageWrapper.style.position = 'relative';
+  imageWrapper.style.width = '100%';
+  imageWrapper.style.height = '110px';
+  imageWrapper.style.borderRadius = '8px';
+  imageWrapper.style.overflow = 'hidden';
+  imageWrapper.style.marginBottom = '8px';
+  imageWrapper.style.background = '#e2e8f0';
+
+  const safeImgUrl = sanitizePopupImageUrl(property.imageUrl, property.category);
+  const categoryFallback = sanitizePopupImageUrl(
+    CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE,
+    property.category
+  );
+  const defaultFallback = sanitizePopupImageUrl(DEFAULT_FALLBACK_IMAGE, property.category);
+
+  const img = document.createElement('img');
+  img.src = safeImgUrl;
+  img.alt = property.name || 'Property image';
+  img.referrerPolicy = 'no-referrer';
+  img.style.width = '100%';
+  img.style.height = '100%';
+  img.style.objectFit = 'cover';
+
+  let fallbackStage =
+    safeImgUrl === defaultFallback ? 2 : safeImgUrl === categoryFallback ? 1 : 0;
+
+  img.addEventListener('error', () => {
+    if (fallbackStage === 0) {
+      fallbackStage = 1;
+      img.src = categoryFallback;
+    } else if (fallbackStage === 1) {
+      fallbackStage = 2;
+      img.src = defaultFallback;
+    }
+  });
+
+  imageWrapper.appendChild(img);
+
+  const metaEl = document.createElement('div');
+  metaEl.style.fontSize = '10px';
+  metaEl.style.color = '#144234';
+  metaEl.style.fontWeight = '600';
+  metaEl.style.textTransform = 'uppercase';
+  metaEl.textContent = `${property.category} · ${property.locality}`;
+
+  const titleEl = document.createElement('div');
+  titleEl.style.fontSize = '13px';
+  titleEl.style.fontWeight = '700';
+  titleEl.style.color = '#0f172a';
+  titleEl.style.margin = '2px 0 6px 0';
+  titleEl.style.lineHeight = '1.3';
+  titleEl.textContent = property.name;
+
+  const metricsRow = document.createElement('div');
+  metricsRow.style.display = 'flex';
+  metricsRow.style.justifyContent = 'space-between';
+  metricsRow.style.alignItems = 'baseline';
+  metricsRow.style.marginBottom = '8px';
+
+  const rentEl = document.createElement('span');
+  rentEl.style.fontSize = '14px';
+  rentEl.style.fontWeight = '700';
+  rentEl.style.color = '#144234';
+  rentEl.style.fontFamily = 'monospace';
+  rentEl.appendChild(
+    document.createTextNode(`₹${Number(property.rent || 0).toLocaleString('en-IN')}`)
+  );
+
+  const rentUnitEl = document.createElement('span');
+  rentUnitEl.style.fontSize = '11px';
+  rentUnitEl.style.fontWeight = 'normal';
+  rentUnitEl.style.color = '#64748b';
+  rentUnitEl.textContent = '/mo';
+  rentEl.appendChild(rentUnitEl);
+
+  const scoreEl = document.createElement('span');
+  scoreEl.style.fontSize = '11px';
+  scoreEl.style.color = '#475569';
+  scoreEl.style.fontWeight = '600';
+  scoreEl.textContent = `Score: ${property.communityScore}/100`;
+
+  metricsRow.append(rentEl, scoreEl);
+
+  const distanceEl = document.createElement('div');
+  distanceEl.style.fontSize = '11px';
+  distanceEl.style.color = '#64748b';
+  distanceEl.style.marginBottom = '10px';
+  distanceEl.textContent = `${property.distance} km from ${property.nearestHub}`;
+
+  const sourceInfo = getPropertySourceInfo(property);
+  const provenanceEl = document.createElement('div');
+  provenanceEl.style.fontSize = '10px';
+  provenanceEl.style.fontWeight = '600';
+  provenanceEl.style.marginBottom = '8px';
+  provenanceEl.style.color =
+    sourceInfo.verificationTone === 'verified'
+      ? '#047857'
+      : sourceInfo.verificationTone === 'rejected'
+        ? '#be123c'
+        : '#b45309';
+  provenanceEl.textContent = `${sourceInfo.badgeLabel} · ${sourceInfo.sourceLabel}`;
+
+  const detailsBtn = document.createElement('button');
+  detailsBtn.type = 'button';
+  detailsBtn.style.width = '100%';
+  detailsBtn.style.padding = '6px 12px';
+  detailsBtn.style.backgroundColor = '#144234';
+  detailsBtn.style.color = 'white';
+  detailsBtn.style.fontSize = '11px';
+  detailsBtn.style.fontWeight = '600';
+  detailsBtn.style.border = 'none';
+  detailsBtn.style.borderRadius = '6px';
+  detailsBtn.style.cursor = 'pointer';
+  detailsBtn.textContent = 'View Complete Details';
+  detailsBtn.addEventListener('click', () => {
+    onSelectProperty(property);
+  });
+
+  container.append(
+    imageWrapper,
+    metaEl,
+    titleEl,
+    metricsRow,
+    distanceEl,
+    provenanceEl,
+    detailsBtn
+  );
+
+  return container;
 }
 
 export const LeafletMap: React.FC<LeafletMapProps> = ({
   properties,
   onSelectProperty,
+  onInspectProperty,
   selectedProperty,
   height = '600px'
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersRef = useRef<{ [id: string]: L.Marker }>({});
+  const onSelectPropertyRef = useRef(onSelectProperty);
+  const onInspectPropertyRef = useRef(onInspectProperty);
+  const selectedPropertyRef = useRef(selectedProperty);
+
+  onSelectPropertyRef.current = onSelectProperty;
+  onInspectPropertyRef.current = onInspectProperty;
+  selectedPropertyRef.current = selectedProperty;
 
   useEffect(() => {
     if (!mapContainerRef.current) return;
@@ -77,105 +304,38 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       'Commercial': { bg: '#0f766e', label: 'Comm' }
     };
 
-    properties.forEach(property => {
+    // Enforce approved-only public map markers
+    const mappableProperties = properties.filter(isApprovedPublicProperty);
+
+    mappableProperties.forEach(property => {
       const config = categoryConfig[property.category] || { bg: '#144234', label: 'Prop' };
 
-      // Clean SVG pin icon
+      // Clean pin icon constructed with safe DOM elements
       const customIcon = L.divIcon({
         className: 'custom-property-pin',
-        html: `
-          <div style="
-            background-color: ${config.bg};
-            color: #ffffff;
-            font-weight: 700;
-            font-size: 11px;
-            font-family: 'Plus Jakarta Sans', sans-serif;
-            padding: 4px 8px;
-            border-radius: 6px;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.25);
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            border: 2px solid #ffffff;
-            white-space: nowrap;
-            cursor: pointer;
-          ">
-            <span>${config.label}</span>
-            <span style="opacity: 0.9; font-family: monospace;">₹${(property.rent / 1000).toFixed(0)}k</span>
-          </div>
-        `,
+        html: buildMarkerIconElement(config, property.rent),
         iconSize: [60, 28],
         iconAnchor: [30, 14]
       });
 
       const marker = L.marker(property.coordinates, { icon: customIcon }).addTo(map);
-
-      // Popup Content
-      const resolvedImg = resolvePropertyImageUrl(property.imageUrl, property.category);
-      const fallbackImg = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
-
-      const popupHtml = `
-        <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 240px; max-width: 280px; padding: 12px;">
-          <div style="position: relative; width: 100%; height: 110px; border-radius: 8px; overflow: hidden; margin-bottom: 8px; background: #e2e8f0;">
-            <img src="${resolvedImg}" alt="${property.name}" style="width: 100%; height: 100%; object-fit: cover;" onerror="if(this.src.indexOf('${fallbackImg}')===-1){this.src='${fallbackImg}';}else{this.src='${DEFAULT_FALLBACK_IMAGE}';}"/>
-          </div>
-          <div style="font-size: 10px; color: #144234; font-weight: 600; text-transform: uppercase;">
-            ${property.category} · ${property.locality}
-          </div>
-          <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin: 2px 0 6px 0; line-height: 1.3;">
-            ${property.name}
-          </div>
-          <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px;">
-            <span style="font-size: 14px; font-weight: 700; color: #144234; font-family: monospace;">
-              ₹${property.rent.toLocaleString('en-IN')}<span style="font-size: 11px; font-weight: normal; color: #64748b;">/mo</span>
-            </span>
-            <span style="font-size: 11px; color: #475569; font-weight: 600;">
-              Score: ${property.communityScore}/100
-            </span>
-          </div>
-          <div style="font-size: 11px; color: #64748b; margin-bottom: 10px;">
-            ${property.distance} km from ${property.nearestHub}
-          </div>
-          <button 
-            id="map-popup-btn-${property.id}"
-            style="
-              width: 100%;
-              padding: 6px 12px;
-              background-color: #144234;
-              color: white;
-              font-size: 11px;
-              font-weight: 600;
-              border: none;
-              border-radius: 6px;
-              cursor: pointer;
-            "
-          >
-            View Complete Details
-          </button>
-        </div>
-      `;
-
-      marker.bindPopup(popupHtml);
-
-      // Event listener for popup action
-      marker.on('popupopen', () => {
-        const btn = document.getElementById(`map-popup-btn-${property.id}`);
-        if (btn) {
-          btn.onclick = () => {
-            onSelectProperty(property);
-          };
-        }
+      const popupElement = buildSafePopupElement(property, (prop) => {
+        onSelectPropertyRef.current(prop);
+      });
+      marker.bindPopup(popupElement);
+      marker.on('click', () => {
+        onInspectPropertyRef.current?.(property);
       });
 
       markersRef.current[property.id] = marker;
     });
 
     // Auto-fit bounds if we have properties and no specific one selected
-    if (properties.length > 0 && !selectedProperty && map) {
+    if (mappableProperties.length > 0 && !selectedPropertyRef.current && map) {
       const group = L.featureGroup(Object.values(markersRef.current));
       map.fitBounds(group.getBounds().pad(0.1));
     }
-  }, [properties, onSelectProperty, selectedProperty]);
+  }, [properties]);
 
   // React to selectedProperty changes
   useEffect(() => {
@@ -216,7 +376,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
           <span>Commercial Space (₹95k - ₹180k)</span>
         </div>
         <div className="pt-1 text-[10px] text-slate-400 border-t border-slate-100">
-          * Illustrative sample coordinates (Bengaluru Urban)
+          * Approved listings only · Popups display sample vs. verified source
         </div>
       </div>
     </div>

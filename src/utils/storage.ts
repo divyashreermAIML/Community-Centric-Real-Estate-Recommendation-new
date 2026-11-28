@@ -1,6 +1,11 @@
 import { Property, RecommendationPreferences, VerificationStatus } from '../types/property';
 import { INITIAL_PROPERTIES } from '../data/initialProperties';
+import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../data/illustrativeDemoProperties';
 import { resolvePropertyImageUrl } from './imageUtils';
+import {
+  isApprovedPublicProperty,
+  normalizePropertySourceDetails,
+} from './propertySource';
 
 const PROPERTIES_STORAGE_KEY = 'creds_bengaluru_properties_v2';
 const LEGACY_STORAGE_KEY = 'creds_bengaluru_properties_v1';
@@ -17,6 +22,8 @@ export const DEFAULT_PREFERENCES: RecommendationPreferences = {
   requiredAmenities: ['High-Speed WiFi', 'Power Backup'],
   requiresMetro: false,
   minCommunityScore: 75,
+  preferredBhk: 'Any',
+  preferredFurnishing: 'Any',
   weights: {
     budget: 30,
     location: 25,
@@ -26,17 +33,53 @@ export const DEFAULT_PREFERENCES: RecommendationPreferences = {
   }
 };
 
-const sanitizePropertyImages = (props: Property[]): Property[] => {
-  return props.map(p => ({
-    ...p,
-    imageUrl: resolvePropertyImageUrl(p.imageUrl, p.category)
-  }));
+const sanitizeAndNormalizeProperties = (props: Property[]): Property[] => {
+  const pendingSampleIds = new Set(['PROP-BLR-004', 'PROP-BLR-009']);
+  return props.map((p) => {
+    const isPendingSample = pendingSampleIds.has(p.id) && p.approvalStatus !== 'approved';
+    const approvalStatus = p.approvalStatus || (isPendingSample ? 'pending' : 'approved');
+    const isPublished =
+      typeof p.isPublished === 'boolean' ? p.isPublished : approvalStatus === 'approved';
+    const isSample =
+      typeof p.isSample === 'boolean'
+        ? p.isSample
+        : p.dataSourceType === 'sample' ||
+          p.sourceDetails?.sourceCategory === 'sample_dataset' ||
+          !p.isCustomAdded;
+
+    // Sample listings must NEVER be marked as Verified real-world properties
+    const safeVerificationStatus: VerificationStatus =
+      isSample && p.verificationStatus === 'Verified'
+        ? 'Demo Verified'
+        : p.verificationStatus;
+
+    const updatedAt = p.updatedAt || p.sourceDetails?.lastUpdatedAt || p.createdAt;
+    const baseProp: Property = {
+      ...p,
+      approvalStatus,
+      isPublished,
+      isPrivate: Boolean(p.isPrivate),
+      isSample,
+      dataSourceType: isSample ? 'sample' : p.dataSourceType || 'verified',
+      verificationStatus: safeVerificationStatus,
+      imageUrl: resolvePropertyImageUrl(p.imageUrl, p.category),
+      updatedAt,
+    };
+
+    return {
+      ...baseProp,
+      sourceDetails: normalizePropertySourceDetails(baseProp),
+    };
+  });
+};
+
+export const isPubliclyVisibleProperty = (p: Property): boolean => {
+  return isApprovedPublicProperty(p);
 };
 
 export const getStoredProperties = (): Property[] => {
   try {
     let raw = localStorage.getItem(PROPERTIES_STORAGE_KEY);
-    // Backward compatibility: migrate from v1 if v2 not yet set
     if (!raw) {
       const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
       if (legacyRaw) {
@@ -44,36 +87,445 @@ export const getStoredProperties = (): Property[] => {
       }
     }
 
+    const defaultCatalog = [...INITIAL_PROPERTIES, ...ILLUSTRATIVE_DEMO_PROPERTIES];
+
     if (!raw) {
-      const sanitizedInitial = sanitizePropertyImages(INITIAL_PROPERTIES);
-      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitizedInitial));
-      return sanitizedInitial;
+      const seeded = sanitizeAndNormalizeProperties(defaultCatalog);
+      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(seeded));
+      return seeded.filter(isPubliclyVisibleProperty);
     }
 
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      const sanitizedInitial = sanitizePropertyImages(INITIAL_PROPERTIES);
-      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitizedInitial));
-      return sanitizedInitial;
+      const seeded = sanitizeAndNormalizeProperties(defaultCatalog);
+      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(seeded));
+      return seeded.filter(isPubliclyVisibleProperty);
     }
 
-    const sanitized = sanitizePropertyImages(parsed);
-    // Update storage with sanitized paths
+    const sanitized = sanitizeAndNormalizeProperties(parsed);
     localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
-    return sanitized;
+    return sanitized.filter(isPubliclyVisibleProperty);
   } catch (err) {
     console.error('Failed reading properties from storage', err);
-    return sanitizePropertyImages(INITIAL_PROPERTIES);
+    return sanitizeAndNormalizeProperties([
+      ...INITIAL_PROPERTIES,
+      ...ILLUSTRATIVE_DEMO_PROPERTIES,
+    ]).filter(isPubliclyVisibleProperty);
   }
 };
 
 export const saveProperties = (properties: Property[]) => {
   try {
-    localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(properties));
-    window.dispatchEvent(new CustomEvent('properties-updated', { detail: properties }));
+    const normalized = sanitizeAndNormalizeProperties(properties);
+    const publicOnly = normalized.filter(isPubliclyVisibleProperty);
+    localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(publicOnly));
+    window.dispatchEvent(new CustomEvent('properties-updated', { detail: publicOnly }));
   } catch (err) {
     console.error('Failed saving properties to storage', err);
   }
+};
+
+// --- Backend API Integration Helpers (Phase 2) ---
+
+export type AuthFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
+
+export const fetchPublicPropertiesFromApi = async (): Promise<Property[]> => {
+  const res = await fetch('/api/properties', { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load published properties.');
+  }
+  const normalized = sanitizeAndNormalizeProperties(data.properties || []);
+  saveProperties(normalized);
+  return normalized;
+};
+
+export interface HistoricalRentalRecord {
+  id: string;
+  postedOn: string;
+  bhk: number;
+  rent: number;
+  sizeSqFt: number;
+  floor: string;
+  areaType: string;
+  locality: string;
+  furnishingStatus: 'Furnished' | 'Semi-Furnished' | 'Unfurnished';
+  tenantPreferred: string;
+  bathrooms: number;
+  pointOfContact: string;
+}
+
+export interface HistoricalInsightsResponse {
+  records: HistoricalRentalRecord[];
+  totalCount: number;
+  source: 'supabase-postgres' | 'local-csv-fallback';
+  notice: string;
+}
+
+export const fetchHistoricalInsightsFromApi = async (): Promise<HistoricalInsightsResponse> => {
+  const res = await fetch('/api/historical-insights', { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load historical Bengaluru rental dataset.');
+  }
+  return data as HistoricalInsightsResponse;
+};
+
+export const fetchManageablePropertiesFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<Property[]> => {
+  const res = await authFetch('/api/manage/properties');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load management properties.');
+  }
+  return sanitizeAndNormalizeProperties(data.properties || []);
+};
+
+export const createPropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  payload: Omit<Property, 'id' | 'createdAt'>
+): Promise<Property> => {
+  const res = await authFetch('/api/properties', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to create property listing.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export const updatePropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string,
+  updates: Partial<Property>
+): Promise<Property> => {
+  const res = await authFetch(`/api/properties/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update property listing.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export const deletePropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string
+): Promise<void> => {
+  const res = await authFetch(`/api/properties/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to delete property listing.');
+  }
+};
+
+export const verifyPropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string,
+  decision: 'approve' | 'reject' | 'changes_requested' | 'pending',
+  notes = '',
+  verificationStatus?: VerificationStatus
+): Promise<Property> => {
+  const res = await authFetch(`/api/properties/${encodeURIComponent(id)}/verify`, {
+    method: 'PATCH',
+    body: JSON.stringify({ decision, notes, verificationStatus }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to verify property.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export interface DbStatusInfo {
+  hasUrl: boolean;
+  hasPublishableKey: boolean;
+  hasSecretKey: boolean;
+  configured: boolean;
+  connected: boolean;
+  schemaReady: boolean;
+  mode: 'supabase-postgres' | 'local-fallback';
+  sessionStore: string;
+  reason: string | null;
+}
+
+export interface MigrationReportInfo {
+  executed: boolean;
+  schemaBootstrapped?: boolean;
+  reason?: string;
+  usersChecked: number;
+  usersInserted: number;
+  usersSkippedExisting: number;
+  ownerProfilesEnsured: number;
+  propertiesChecked: number;
+  propertiesInserted: number;
+  propertiesSkippedExisting: number;
+  propertyImagesInserted: number;
+  errors: string[];
+}
+
+export interface PropertyEnquiryItem {
+  id: string;
+  propertyId: string;
+  propertyName?: string;
+  propertyLocality?: string;
+  propertyCategory?: string;
+  senderUserId: string | null;
+  ownerId: string | null;
+  senderName: string;
+  senderEmail: string;
+  senderPhone: string;
+  message: string;
+  status: 'open' | 'responded' | 'closed';
+  createdAt: string;
+}
+
+export interface VerificationLogItem {
+  id: string;
+  propertyId: string;
+  actorUserId: string | null;
+  previousStatus: string | null;
+  newStatus: string;
+  previousApproval: string | null;
+  newApproval: string;
+  notes: string;
+  createdAt: string;
+}
+
+export const resetDemoPropertiesViaApi = async (
+  authFetch: AuthFetchFn
+): Promise<Property[]> => {
+  const res = await authFetch('/api/properties/reset-demo', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to reset sample dataset.');
+  }
+  return sanitizeAndNormalizeProperties(data.properties || []);
+};
+
+export const fetchDbStatusFromApi = async (): Promise<DbStatusInfo> => {
+  const res = await fetch('/api/db/status', { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to check database status.');
+  }
+  return data as DbStatusInfo;
+};
+
+export const fetchMigrationSqlFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<{ filename: string; sql: string }> => {
+  const res = await authFetch('/api/admin/db/migration-sql');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load migration SQL.');
+  }
+  return data as { filename: string; sql: string };
+};
+
+export const triggerDbMigrationFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<MigrationReportInfo> => {
+  const res = await authFetch('/api/admin/db/migrate', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok && !data.usersChecked && data.executed === undefined) {
+    throw new Error(data.error || 'Failed to run Phase 2 migration.');
+  }
+  return data as MigrationReportInfo;
+};
+
+export const submitPropertyEnquiryViaApi = async (
+  authFetch: AuthFetchFn,
+  propertyId: string,
+  payload: {
+    senderName: string;
+    senderEmail: string;
+    senderPhone?: string;
+    message: string;
+  }
+): Promise<PropertyEnquiryItem> => {
+  const res = await authFetch(`/api/properties/${encodeURIComponent(propertyId)}/enquiries`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to submit enquiry.');
+  }
+  return data.enquiry as PropertyEnquiryItem;
+};
+
+export const fetchManageableEnquiriesFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<PropertyEnquiryItem[]> => {
+  const res = await authFetch('/api/manage/enquiries');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load property enquiries.');
+  }
+  return (data.enquiries || []) as PropertyEnquiryItem[];
+};
+
+export const fetchMyEnquiriesFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<PropertyEnquiryItem[]> => {
+  const res = await authFetch('/api/enquiries/mine');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load your submitted enquiries.');
+  }
+  return (data.enquiries || []) as PropertyEnquiryItem[];
+};
+
+export const updateEnquiryStatusViaApi = async (
+  authFetch: AuthFetchFn,
+  enquiryId: string,
+  status: 'open' | 'responded' | 'closed'
+): Promise<PropertyEnquiryItem> => {
+  const res = await authFetch(`/api/enquiries/${encodeURIComponent(enquiryId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update enquiry status.');
+  }
+  return data.enquiry as PropertyEnquiryItem;
+};
+
+export const fetchVerificationLogsFromApi = async (
+  authFetch: AuthFetchFn,
+  propertyId: string
+): Promise<VerificationLogItem[]> => {
+  const res = await authFetch(
+    `/api/properties/${encodeURIComponent(propertyId)}/verification-logs`
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load verification audit logs.');
+  }
+  return (data.logs || []) as VerificationLogItem[];
+};
+
+export const fetchAdminUsersFromApi = async (authFetch: AuthFetchFn) => {
+  const res = await authFetch('/api/admin/users');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load user directory.');
+  }
+  return data.users as Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    role: 'user' | 'owner' | 'admin';
+    phone: string;
+    persona: string;
+    preferredLocality: string;
+    organizationOrCollege: string;
+    isVerified: boolean;
+    createdAt: string;
+  }>;
+};
+
+export interface UserFeedbackItem {
+  id: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  userPersona?: string;
+  propertyId: string | null;
+  propertyName?: string | null;
+  category:
+    | 'general'
+    | 'recommendation_accuracy'
+    | 'property_data'
+    | 'bug_report'
+    | 'feature_request'
+    | 'community_safety';
+  rating: number | null;
+  message: string;
+  status: 'submitted' | 'in_review' | 'resolved' | 'archived';
+  adminNotes: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export const submitUserFeedbackViaApi = async (
+  authFetch: AuthFetchFn,
+  payload: {
+    category: UserFeedbackItem['category'];
+    rating?: number | null;
+    propertyId?: string | null;
+    message: string;
+  }
+): Promise<UserFeedbackItem> => {
+  const res = await authFetch('/api/feedback', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to submit feedback.');
+  }
+  return data.feedback as UserFeedbackItem;
+};
+
+export const fetchUserFeedbackViaApi = async (
+  authFetch: AuthFetchFn
+): Promise<UserFeedbackItem[]> => {
+  const res = await authFetch('/api/feedback');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load feedback entries.');
+  }
+  return (data.feedback || []) as UserFeedbackItem[];
+};
+
+export const reviewUserFeedbackViaApi = async (
+  authFetch: AuthFetchFn,
+  feedbackId: string,
+  payload: {
+    status: UserFeedbackItem['status'];
+    adminNotes?: string;
+  }
+): Promise<UserFeedbackItem> => {
+  const res = await authFetch(`/api/feedback/${encodeURIComponent(feedbackId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update feedback status.');
+  }
+  return data.feedback as UserFeedbackItem;
+};
+
+export const updateAdminUserRoleViaApi = async (
+  authFetch: AuthFetchFn,
+  userId: string,
+  role: 'user' | 'owner' | 'admin',
+  isVerified?: boolean
+) => {
+  const res = await authFetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role, isVerified }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update user verification or role.');
+  }
+  return data.user;
 };
 
 export const addProperty = (newPropData: Omit<Property, 'id' | 'createdAt'>): Property => {
@@ -114,7 +566,10 @@ export const updateVerificationStatus = (id: string, status: VerificationStatus)
 };
 
 export const resetToDefaultData = (): Property[] => {
-  const sanitized = sanitizePropertyImages(INITIAL_PROPERTIES);
+  const sanitized = sanitizeAndNormalizeProperties([
+    ...INITIAL_PROPERTIES,
+    ...ILLUSTRATIVE_DEMO_PROPERTIES,
+  ]).filter(isPubliclyVisibleProperty);
   localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
   window.dispatchEvent(new CustomEvent('properties-updated', { detail: sanitized }));
   return sanitized;
@@ -125,7 +580,23 @@ export const getStoredPreferences = (): RecommendationPreferences => {
   try {
     const raw = localStorage.getItem(PREFERENCES_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFERENCES;
-    return { ...DEFAULT_PREFERENCES, ...JSON.parse(raw) };
+    const merged: RecommendationPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...JSON.parse(raw),
+      weights: {
+        ...DEFAULT_PREFERENCES.weights,
+        ...(JSON.parse(raw)?.weights || {}),
+      },
+    };
+    const safeMax = Math.max(1000, Number(merged.maxBudget) || DEFAULT_PREFERENCES.maxBudget);
+    const safeMin = Math.min(safeMax, Math.max(0, Number(merged.minBudget) || 0));
+    return {
+      ...merged,
+      minBudget: safeMin,
+      maxBudget: safeMax,
+      preferredBhk: merged.preferredBhk || 'Any',
+      preferredFurnishing: merged.preferredFurnishing || 'Any',
+    };
   } catch {
     return DEFAULT_PREFERENCES;
   }
