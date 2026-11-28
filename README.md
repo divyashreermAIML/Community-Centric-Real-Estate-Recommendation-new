@@ -1,146 +1,66 @@
 # Community-Centric Real Estate Recommendation and Decision Support System
 
-## 1. About the Project
+## About the Project
 
-The **Community-Centric Real Estate Recommendation and Decision Support System** is a web-based application designed to help users find suitable real estate properties based on their individual needs, budget, location preferences, and community requirements.
+The Community-Centric Real Estate Recommendation and Decision Support System is a web-based academic project designed to help users explore and compare residential and commercial properties based on their requirements.
 
-Unlike traditional property listing platforms, this system considers community-related factors along with property features to provide explainable recommendations and support better decision-making.
+Instead of considering rent alone, the system uses multiple criteria such as budget, property configuration, furnishing, amenities, and available community-related information to support better property decisions.
 
-The platform supports different property categories, including student PG accommodations, residential properties, and commercial properties.
+## Problem Statement
 
-## 2. Problem Statement
+Finding a suitable property can be difficult because users need to consider several factors at the same time. Existing property-search approaches may not adequately explain why a property suits a particular user.
 
-Finding suitable real estate is often difficult because users must compare multiple property websites and manually evaluate factors such as rent, location, transportation, amenities, and community suitability.
+This project addresses the problem by providing property search, explainable recommendations, comparison tools, and historical rental insights in one platform.
 
-Existing platforms may not provide a combined, transparent evaluation of these factors.
+## Key Features
 
-This project addresses this problem through a community-centric recommendation and decision support approach.
+- Residential and commercial property search
+- PG, apartment, house/villa, office, coworking and shop categories
+- Budget-based property recommendations
+- Multi-criteria decision analysis (MCDA)
+- Explainable suitability scores
+- Community-related insights
+- Property comparison
+- Map-based property exploration
+- Historical Bengaluru rental analysis
+- User profile and enquiry features
+- Role-based access control
 
-## 3. Objectives
+## Historical Dataset
 
-- Recommend properties based on user preferences.
-- Consider budget, location, amenities, transportation, and community suitability.
-- Provide transparent recommendation scores.
-- Allow users to compare multiple properties.
-- Present property insights through charts and analytics.
-- Display property locations using an interactive map.
-- Support adding, editing, and deleting property information.
+The project includes 879 historical Bengaluru rental records from April–July 2022.
 
-## 4. Key Features
+These records are used only for academic analysis. They do not represent current property availability or current market prices.
 
-### Home Page
-Provides an overview of the platform and its main functionalities.
+Historical records are kept separate from public property search, recommendations, comparisons, maps and enquiries.
 
-### Property Search
-Allows users to search and filter properties based on their requirements.
+## Data Transparency
 
-### Recommendation Engine
-Generates property recommendations using weighted decision factors and displays the score breakdown.
+The available property listings are academic sample or illustrative demo data unless explicitly verified.
 
-### Property Comparison
-Allows users to compare multiple properties based on important attributes.
+Community livability scores, GPS coordinates, amenities, security deposits and property photos are not fabricated when unavailable in the source data.
 
-### Analytics Dashboard
-Displays property-related insights using charts, statistics, and visual summaries.
+## Technology Stack
 
-### Map View
-Displays property locations on an interactive map.
+- Frontend: React, Vite, TypeScript
+- Backend: Node.js, Express
+- Database: Supabase PostgreSQL
+- Recommendation approach: Multi-Criteria Decision Analysis (MCDA)
 
-### Property Management
-Allows users to add, edit, and delete property records.
+## Project Status
 
-## 5. Recommendation Methodology
+The application has completed end-to-end verification.
 
-The system uses an explainable, weighted, rule-based recommendation approach.
+- 10 user flows verified
+- Search tests: 17/17 passed
+- MCDA tests: 10/10 passed
+- TypeScript checks passed
+- Production build passed
 
-| Evaluation factor | Weight |
-|---|---:|
-| Budget suitability | 30% |
-| Location suitability | 25% |
-| Amenities | 20% |
-| Transportation | 15% |
-| Community suitability | 10% |
-| **Total** | **100%** |
+## Academic Purpose
 
-The overall suitability score is calculated using:
+This project is developed as an academic decision-support prototype. It demonstrates how data analysis and multi-criteria recommendations can help users make more informed property choices.
 
-**Suitability Score =**
+## Repository
 
-( Budget Score × 0.30 ) + ( Location Score × 0.25 ) + ( Amenities Score × 0.20 ) + ( Transport Score × 0.15 ) + ( Community Score × 0.10 )
-
-The resulting score helps users understand why a particular property is recommended.
-
-*Note: This is a weighted, rule-based decision support system, not a trained machine learning model.*
-
-## 6. Technology Stack
-
-- **Frontend:** React and TypeScript
-- **Backend:** Node.js
-- **Data Visualization:** Chart.js / Recharts
-- **Maps:** Leaflet and OpenStreetMap
-- **Development Platform:** Google AI Studio
-- **Data Storage:** Application-supported local persistence
-
-## 7. Property Categories
-
-The application supports:
-
-1. Student PG Accommodation
-2. Residential Properties
-3. Commercial Properties
-
-## 8. How to Use
-
-1. Open the application.
-2. Navigate to Property Search.
-3. Enter your preferences and requirements.
-4. View recommended properties.
-5. Examine recommendation score breakdowns.
-6. Compare properties using the Compare section.
-7. Explore locations through Map View.
-8. View property insights in the Analytics Dashboard.
-9. Manage property records through Manage Data.
-
-## 9. Data and Limitations
-
-- The application may use sample property records for demonstration.
-- Sample locations and property details should not be treated as verified real-world listings.
-- Recommendation scores depend on the available property information and selected weights.
-- The system provides decision support and does not guarantee property quality, legal verification, or investment returns.
-
-## 10. Future Enhancements
-
-- Integration with verified real estate datasets.
-- User registration and authentication.
-- Advanced community suitability analysis.
-- Multilingual support.
-- Improved location-based recommendations.
-- Integration with real-time property information.
-- Advanced machine learning models after collecting suitable validated data.
-
-## 11. Team Contributions
-
-The project is developed as a collaborative academic project.
-
-Team members contribute to requirements analysis, application design, recommendation methodology, development, testing, documentation, and validation.
-
-Individual responsibilities and contributions should be documented by the team.
-
-## 12. Development Transparency
-
-AI-assisted development tools were used during application development. The project team defined the problem, selected the recommendation factors, reviewed and tested the generated implementation, and evaluated the application functionality.
-
-The team is responsible for understanding, validating, and presenting the final implementation.
-
-## 13. Conclusion
-
-The Community-Centric Real Estate Recommendation and Decision Support System aims to make property selection more understandable and convenient by combining property search, community-related factors, explainable recommendations, property comparison, analytics, and map-based exploration.
-
-The project provides a foundation for more transparent and community-oriented real estate decision-making.
-
----
-
-**Project Type:** Academic Project  
-**Domain:** Artificial Intelligence and Machine Learning / Real Estate  
-**Development Platform:** Google AI Studio  
-**Repository:** Community-Centric-Real-Estate-Recommendation
+GitHub: https://github.com/divyashreermAIML/Community-Centric-Real-Estate-Recommendation
