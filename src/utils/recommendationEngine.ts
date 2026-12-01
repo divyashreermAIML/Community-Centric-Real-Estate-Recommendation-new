@@ -1,22 +1,28 @@
-import {
+import type {
+  HybridMlValuation,
   PreferredBhkOption,
   PreferredFurnishingOption,
   Property,
   RecommendationPreferences,
   RecommendationResult,
   ScoreSubFactor,
-} from '../types/property';
+} from '../types/property.ts';
+import type { RentPredictionResult } from './mlRentModel.ts';
+import {
+  buildPropertyCurrentMarketBenchmark,
+  type CurrentMarketBenchmarkRecord,
+} from './currentMarketBenchmark.ts';
 import {
   getPropertySourceInfo,
   isApprovedPublicProperty,
   isHistoricalDatasetProperty,
-} from './propertySource';
+} from './propertySource.ts';
 import {
   amenityMatchesTerm,
   arePropertyAmenitiesUnknown,
   normalizePropertyCategory,
   propertyMatchesLocality,
-} from './amenities';
+} from './amenities.ts';
 
 /**
  * Multi-Criteria Decision Analysis (MCDA) Rule-Based Recommendation Engine
@@ -141,16 +147,26 @@ export const normalizeMcdaWeights = (
 };
 
 export function extractPropertyBhk(property: Property): number | null {
+  if (property.category !== 'Residential' || property.specs?.pgRoomSharing) {
+    return null;
+  }
   const historicalBhk = property.specs?.historicalDataset?.bhk;
   if (typeof historicalBhk === 'number' && Number.isFinite(historicalBhk) && historicalBhk > 0) {
     return Math.round(historicalBhk);
   }
-  const sources = [property.specs?.occupancyOrType || '', property.name || ''];
+  const sources = [
+    property.specs?.residentialBhk || '',
+    property.specs?.occupancyOrType || '',
+    property.name || '',
+  ];
   for (const text of sources) {
     const match = text.match(/(\d+)\s*BHK/i);
     if (match) {
       const parsed = Number(match[1]);
       if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    if (/\b1\s*RK\b/i.test(text)) {
+      return 1;
     }
   }
   return null;
@@ -245,9 +261,75 @@ export function getPropertyUnknownFlags(property: Property) {
   };
 }
 
+export const computeHybridMlValuation = (
+  property: Property,
+  mlPrediction?: RentPredictionResult | null
+): HybridMlValuation | undefined => {
+  if (!mlPrediction || isHistoricalDatasetProperty(property)) {
+    return undefined;
+  }
+
+  const actualRent =
+    Number.isFinite(property.rent) && property.rent > 0 ? Math.round(property.rent) : null;
+  const predictedRent = Math.max(1, mlPrediction.predictedRent);
+  const low = mlPrediction.predictionInterval.low;
+  const high = mlPrediction.predictionInterval.high;
+
+  let priceFairnessScore = 75;
+  if (actualRent !== null) {
+    if (actualRent <= predictedRent) {
+      const discountRatio = (predictedRent - actualRent) / predictedRent;
+      priceFairnessScore = Math.min(100, Math.round(88 + discountRatio * 40));
+    } else if (actualRent <= high) {
+      const span = Math.max(1, high - predictedRent);
+      const posRatio = (high - actualRent) / span;
+      priceFairnessScore = Math.round(74 + posRatio * 14);
+    } else {
+      const excessRatio = (actualRent - high) / predictedRent;
+      priceFairnessScore = Math.max(20, Math.round(74 - excessRatio * 55));
+    }
+  }
+
+  // Only Residential properties receive a small bounded ML price-fairness adjustment (±2.5 pts max);
+  // Student PG and Commercial listings stay at 0 pts so residential ML weights never distort other domains.
+  const isDirectResidential = mlPrediction.domainApplicability === 'direct_residential';
+  const rawAdj = isDirectResidential ? (priceFairnessScore - 75) / 10 : 0;
+  const hybridAdjustmentPoints = isDirectResidential
+    ? Math.max(-2.5, Math.min(2.5, Math.round(rawAdj * 10) / 10))
+    : 0;
+
+  const explanation =
+    actualRent !== null
+      ? isDirectResidential
+        ? `Random Forest (2022 Bengaluru baseline) estimates ₹${predictedRent.toLocaleString('en-IN')}/mo (P10–P90: ₹${low.toLocaleString('en-IN')}–₹${high.toLocaleString('en-IN')}). Asking rent ₹${actualRent.toLocaleString('en-IN')}/mo scores ${priceFairnessScore}/100 price fairness (${hybridAdjustmentPoints >= 0 ? '+' : ''}${hybridAdjustmentPoints.toFixed(1)} hybrid pts).`
+        : `Residential size-baseline estimates ₹${predictedRent.toLocaleString('en-IN')}/mo (reference only; 0 hybrid pts applied because this is a ${property.category} listing).`
+      : `Random Forest baseline estimates ₹${predictedRent.toLocaleString('en-IN')}/mo (asking rent unavailable).`;
+
+  return {
+    predictedRent,
+    intervalLow: low,
+    intervalHigh: high,
+    actualRent,
+    differenceAmount: mlPrediction.differenceAmount,
+    differencePercent: mlPrediction.differencePercent,
+    valuationStatus: mlPrediction.valuationStatus,
+    valuationLabel: mlPrediction.valuationLabel,
+    domainApplicability: mlPrediction.domainApplicability,
+    domainNote: mlPrediction.domainNote,
+    priceFairnessScore,
+    hybridAdjustmentPoints,
+    explanation,
+    modelName: mlPrediction.modelName,
+    modelR2: mlPrediction.modelMetrics.r2Score,
+    modelMaeInr: mlPrediction.modelMetrics.maeInr,
+  };
+};
+
 export const calculatePropertySuitability = (
   property: Property,
-  prefs: RecommendationPreferences
+  prefs: RecommendationPreferences,
+  mlPrediction?: RentPredictionResult | null,
+  currentMarketBenchmarks?: CurrentMarketBenchmarkRecord[] | null
 ): RecommendationResult => {
   const safeMaxBudget = Math.max(
     1,
@@ -452,7 +534,30 @@ export const calculatePropertySuitability = (
     communityContribution,
   ] = apportionTenths(exactTenths, targetTotalTenths);
 
-  const totalSuitability = Math.min(100, Math.max(0, targetTotalTenths / 10));
+  const mcdaBaseScore = Math.min(100, Math.max(0, targetTotalTenths / 10));
+  const mlValuation = computeHybridMlValuation(property, mlPrediction);
+  const totalSuitability = mlValuation
+    ? Math.min(
+        100,
+        Math.max(0, Math.round((mcdaBaseScore + mlValuation.hybridAdjustmentPoints) * 10) / 10)
+      )
+    : mcdaBaseScore;
+
+  const extractedBhkForBench = extractPropertyBhk(property);
+  const currentMarketComparison =
+    !flags.isHistorical &&
+    property.category === 'Residential' &&
+    currentMarketBenchmarks &&
+    currentMarketBenchmarks.length > 0 &&
+    extractedBhkForBench !== null
+      ? buildPropertyCurrentMarketBenchmark({
+          benchmarks: currentMarketBenchmarks,
+          locality: property.locality,
+          bhk: extractedBhkForBench,
+          mlPredictedRent: mlValuation?.predictedRent ?? null,
+          actualRent: Number.isFinite(property.rent) && property.rent > 0 ? property.rent : null,
+        })
+      : null;
 
   const budgetSubFactor: ScoreSubFactor = {
     rawScore: budgetScore,
@@ -509,9 +614,13 @@ export const calculatePropertySuitability = (
     minCommunity <= 0 ? true : !flags.communityUnknown && (communityScore ?? 0) >= minCommunity;
 
   const propertyTypeLabel =
-    extractedBhk !== null
-      ? `${property.category} · ${extractedBhk} BHK`
-      : `${property.category} · ${property.specs?.occupancyOrType || 'Standard'}`;
+    property.category === 'Student PG'
+      ? `Student PG · ${property.specs?.pgRoomSharing || property.specs?.occupancyOrType || 'PG Room'}`
+      : property.specs?.residentialBhk
+        ? `Residential · ${property.specs.residentialBhk}`
+        : extractedBhk !== null
+          ? `${property.category} · ${extractedBhk} BHK`
+          : `${property.category} · ${property.specs?.occupancyOrType || 'Standard'}`;
 
   const unknownFactors: string[] = [];
   if (flags.budgetUnknown) unknownFactors.push('Monthly rent unavailable');
@@ -600,6 +709,21 @@ export const calculatePropertySuitability = (
           : `Community index ${communityScore}/100.`
       );
     }
+    if (mlValuation && mlValuation.domainApplicability === 'direct_residential') {
+      rankingReasons.push(
+        `ML Price Benchmark: Estimated ₹${mlValuation.predictedRent.toLocaleString('en-IN')}/mo (${mlValuation.valuationLabel}; ${mlValuation.hybridAdjustmentPoints >= 0 ? '+' : ''}${mlValuation.hybridAdjustmentPoints.toFixed(1)} hybrid pts).`
+      );
+    }
+    if (currentMarketComparison) {
+      rankingReasons.push(
+        `Current Market Snapshot (${currentMarketComparison.locality} ${currentMarketComparison.bhkLabel}, ${currentMarketComparison.asOfDate}): Median ₹${currentMarketComparison.medianRentInr.toLocaleString('en-IN')}/mo (IQR ₹${currentMarketComparison.p25RentInr.toLocaleString('en-IN')}–₹${currentMarketComparison.p75RentInr.toLocaleString('en-IN')}, n=${currentMarketComparison.listingsCount}; ${currentMarketComparison.askingVsCurrentLabel}).`
+      );
+    }
+    if (sourceInfo.isGenuineManualImport) {
+      rankingReasons.push(
+        `Source "${sourceInfo.sourceName}" (${sourceInfo.availabilityInfo.statusLabel}).`
+      );
+    }
     if (unknownFactors.length > 0) {
       rankingReasons.push(
         `Excluded unavailable factors without penalty: ${unknownFactors.join(', ')}.`
@@ -647,6 +771,9 @@ export const calculatePropertySuitability = (
   return {
     property,
     suitabilityScore: totalSuitability,
+    mcdaBaseScore,
+    mlValuation,
+    currentMarketComparison,
     rank: 0,
     matchType,
     budgetStatus,
@@ -691,13 +818,19 @@ export interface RecommendationEvaluation {
   };
 }
 
+export interface EvaluateRecommendationsOptions {
+  mlPredictionsById?: Record<string, RentPredictionResult>;
+  currentMarketBenchmarks?: CurrentMarketBenchmarkRecord[];
+}
+
 /**
  * Evaluates all public properties against strict eligibility rules (maxBudget, BHK, furnishing,
  * minCommunityScore) and returns exact matches plus clearly labelled nearby alternatives when needed.
  */
 export const evaluateRecommendations = (
   properties: Property[],
-  prefs: RecommendationPreferences
+  prefs: RecommendationPreferences,
+  options?: EvaluateRecommendationsOptions
 ): RecommendationEvaluation => {
   const safeMaxBudget = Math.max(
     1,
@@ -718,9 +851,14 @@ export const evaluateRecommendations = (
     );
   }
 
-  // 2. Score every candidate property deterministically
+  // 2. Score every candidate property deterministically (plus optional bounded ML price-fairness signal)
   const scoredAll = candidateProperties.map((prop) =>
-    calculatePropertySuitability(prop, prefs)
+    calculatePropertySuitability(
+      prop,
+      prefs,
+      options?.mlPredictionsById?.[prop.id],
+      options?.currentMarketBenchmarks
+    )
   );
 
   let overBudgetCount = 0;
@@ -877,7 +1015,8 @@ export const evaluateRecommendations = (
  */
 export const rankProperties = (
   properties: Property[],
-  prefs: RecommendationPreferences
+  prefs: RecommendationPreferences,
+  options?: EvaluateRecommendationsOptions
 ): RecommendationResult[] => {
-  return evaluateRecommendations(properties, prefs).exactMatches;
+  return evaluateRecommendations(properties, prefs, options).exactMatches;
 };

@@ -2,8 +2,12 @@ import React, { useState, useMemo } from 'react';
 import { Property, RecommendationPreferences } from '../types/property';
 import { AnalyticsCharts } from '../components/analytics/AnalyticsCharts';
 import { rankProperties } from '../utils/recommendationEngine';
-import { BENGALURU_LOCALITIES } from '../data/initialProperties';
+import {
+  getAvailableLocalityOptions,
+  propertyMatchesLocality,
+} from '../utils/amenities';
 import { getDatasetCounts, getPropertySourceInfo } from '../utils/propertySource';
+import { CurrentMarketPanel } from '../components/common/CurrentMarketPanel';
 import { 
   BarChart3, 
   Building2, 
@@ -24,10 +28,15 @@ interface AnalyticsPageProps {
 export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, preferences }) => {
   const [selectedLocality, setSelectedLocality] = useState('All Localities');
 
+  const availableLocalities = useMemo(
+    () => getAvailableLocalityOptions(properties),
+    [properties]
+  );
+
   // Filter properties if locality is chosen
   const activeProperties = useMemo(() => {
     if (selectedLocality === 'All Localities') return properties;
-    return properties.filter(p => p.locality.toLowerCase() === selectedLocality.toLowerCase());
+    return properties.filter(p => propertyMatchesLocality(p, selectedLocality));
   }, [properties, selectedLocality]);
 
   // Dynamic recommendations for active properties
@@ -45,9 +54,21 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
     ? Math.round(activeProperties.reduce((acc, p) => acc + p.rent, 0) / totalCount)
     : 0;
 
-  const avgCommunityScore = totalCount > 0
-    ? (activeProperties.reduce((acc, p) => acc + p.communityScore, 0) / totalCount).toFixed(1)
-    : '0';
+  const measuredCommunityProperties = useMemo(
+    () =>
+      activeProperties.filter(
+        p => !getPropertySourceInfo(p).communityDataUnknown && p.communityScore > 0
+      ),
+    [activeProperties]
+  );
+
+  const avgCommunityScore =
+    measuredCommunityProperties.length > 0
+      ? (
+          measuredCommunityProperties.reduce((acc, p) => acc + p.communityScore, 0) /
+          measuredCommunityProperties.length
+        ).toFixed(1)
+      : 'N/A';
 
   const datasetCounts = useMemo(
     () => getDatasetCounts(activeProperties),
@@ -78,7 +99,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
             onChange={(e) => setSelectedLocality(e.target.value)}
             className="text-xs p-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-[#144234]"
           >
-            {BENGALURU_LOCALITIES.map(loc => (
+            {availableLocalities.map(loc => (
               <option key={loc} value={loc}>
                 {loc}
               </option>
@@ -157,9 +178,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
           <div className="text-[11px] text-slate-400 uppercase font-semibold">Avg Livability</div>
           <div className="text-2xl font-extrabold font-mono tabular-nums text-[#144234]">
             {avgCommunityScore}
-            <span className="text-xs text-slate-400 font-sans">/100</span>
+            {avgCommunityScore !== 'N/A' && (
+              <span className="text-xs text-slate-400 font-sans">/100</span>
+            )}
           </div>
-          <div className="text-[10px] text-slate-500">Empirical aggregate</div>
+          <div className="text-[10px] text-slate-500">
+            Measured ({measuredCommunityProperties.length}/{totalCount})
+          </div>
         </div>
 
       </div>
@@ -169,6 +194,9 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
         properties={activeProperties}
         recommendations={activeRecommendations}
       />
+
+      {/* Current Bengaluru Rental Market Benchmarks */}
+      <CurrentMarketPanel defaultLocality={selectedLocality} />
 
       {/* Dataset Summary Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
@@ -216,10 +244,18 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ properties, prefer
                       ₹{p.rent.toLocaleString('en-IN')}
                     </td>
                     <td className="py-2.5 px-3 text-slate-500">
-                      {p.distance} km to {p.nearestHub}
+                      {Number.isFinite(p.distance) && p.distance >= 0
+                        ? `${p.distance} km to ${p.nearestHub || 'Local Hub'}`
+                        : p.nearestHub
+                          ? `${p.nearestHub} (Distance not verified)`
+                          : 'Hub distance not verified'}
                     </td>
                     <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
-                      {p.communityScore}/100
+                      {sourceInfo.communityDataUnknown ? (
+                        <span className="text-amber-800 font-semibold">Unknown</span>
+                      ) : (
+                        `${p.communityScore}/100`
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="flex flex-col gap-0.5">

@@ -1,4 +1,4 @@
-import type { HistoricalRentalRecord } from './storage';
+import type { HistoricalRentalRecord } from './storage.ts';
 
 export function normalizeHistoricalLocalityKey(locality: string): string {
   return String(locality || '')

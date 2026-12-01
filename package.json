@@ -16,8 +16,13 @@
     "test:mcda": "tsx src/server/__tests__/mcdaRecommendation.test.ts",
     "test:search": "tsx src/server/__tests__/searchAmenityFilter.test.ts",
     "test:role-access": "tsx src/server/__tests__/rolePersonaAccess.test.ts",
+    "test:ml": "tsx src/server/__tests__/mlRentPrediction.test.ts",
+    "test:current-market": "tsx src/server/__tests__/currentMarketData.test.ts",
+    "test:genuine-import": "tsx src/server/__tests__/genuineCsvImport.test.ts",
     "db:migrate": "tsx src/server/migratePhase1Data.ts",
-    "db:import-bengaluru": "tsx src/server/importBengaluruDataset.ts"
+    "db:import-bengaluru": "tsx src/server/importBengaluruDataset.ts",
+    "data:import-current": "tsx src/server/currentMarketDataset.ts",
+    "ml:train": "tsx src/server/ml/trainRentModel.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

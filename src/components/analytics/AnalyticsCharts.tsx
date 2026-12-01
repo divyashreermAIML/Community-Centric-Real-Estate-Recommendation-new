@@ -15,7 +15,7 @@ import {
   LineController
 } from 'chart.js';
 import { Property, RecommendationResult } from '../../types/property';
-import { getDatasetCounts } from '../../utils/propertySource';
+import { getDatasetCounts, getPropertySourceInfo } from '../../utils/propertySource';
 
 // Register Chart.js components
 ChartJS.register(
@@ -141,10 +141,11 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ properties, re
       });
     }
 
-    // --- CHART 3: Community Score by Locality / Property ---
+    // --- CHART 3: Community Score by Locality / Property (excludes unknown scores) ---
     if (communityScoreRef.current) {
-      // Top 8 properties sorted by community score
+      // Top 8 properties with measured community scores
       const topCommunity = [...properties]
+        .filter((p) => !getPropertySourceInfo(p).communityDataUnknown && p.communityScore > 0)
         .sort((a, b) => b.communityScore - a.communityScore)
         .slice(0, 8);
 
@@ -353,7 +354,7 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ properties, re
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
         <div className="mb-4">
           <h4 className="text-sm font-bold text-slate-900">Community Score Rankings</h4>
-          <p className="text-xs text-slate-500">Safety, walkability & transit scores</p>
+          <p className="text-xs text-slate-500">Measured safety, walkability & transit scores (excludes Unknown)</p>
         </div>
         <div className="h-60">
           <canvas ref={communityScoreRef} />

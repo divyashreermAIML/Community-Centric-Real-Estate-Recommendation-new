@@ -6,9 +6,24 @@ import type {
 
 export type VerificationTone = 'sample' | 'verified' | 'pending' | 'rejected';
 
+export const AVAILABILITY_STALE_DAYS = 14;
+
+export interface AvailabilityStatusInfo {
+  isApplicable: boolean;
+  confirmationDate?: string;
+  isCurrentlyAvailable: boolean;
+  isStale: boolean;
+  daysSinceConfirmed: number | null;
+  statusTone: 'confirmed' | 'stale' | 'unconfirmed';
+  shortBadgeLabel: string;
+  statusLabel: string;
+  warningText?: string;
+}
+
 export interface PropertySourceInfo {
   isSample: boolean;
   isHistorical: boolean;
+  isGenuineManualImport: boolean;
   isVerifiedOwner: boolean;
   isVerifiedListing: boolean;
   communityDataUnknown: boolean;
@@ -24,6 +39,8 @@ export interface PropertySourceInfo {
   verificationNotes?: string;
   lastUpdatedAt: string;
   lastVerifiedAt?: string;
+  availabilityInfo: AvailabilityStatusInfo;
+  consentedContact?: string;
 }
 
 export const SOURCE_CATEGORY_LABELS: Record<PropertySourceCategory, string> = {
@@ -66,6 +83,24 @@ export function isHistoricalDatasetProperty(property: Property): boolean {
   );
 }
 
+export function isGenuineImportedProperty(property: Property): boolean {
+  if (isSampleProperty(property) || isHistoricalDatasetProperty(property)) return false;
+  return (
+    Boolean(property.sourceDetails?.isGenuineManualImport) ||
+    String(property.id || '').startsWith('GEN-BLR-')
+  );
+}
+
+export function getGenuineConfigurationLabel(property: Property): string {
+  if (property.category === 'Student PG') {
+    return property.specs?.pgRoomSharing || property.specs?.occupancyOrType || 'PG Room Sharing';
+  }
+  if (property.category === 'Residential') {
+    return property.specs?.residentialBhk || property.specs?.occupancyOrType || 'Residential Unit';
+  }
+  return property.specs?.occupancyOrType || 'Commercial Space';
+}
+
 export function isApprovedPublicProperty(property: Property): boolean {
   return (
     property.isPublished === true &&
@@ -86,6 +121,112 @@ export function isVerifiedProperty(property: Property): boolean {
 
 export function isVerifiedOwnerProperty(property: Property): boolean {
   return isVerifiedProperty(property);
+}
+
+export function computeDaysSinceIsoDate(
+  dateStr?: string | null,
+  referenceDateIso?: string
+): number | null {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const trimmed = dateStr.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const targetMs = Date.parse(`${trimmed}T00:00:00.000Z`);
+  if (!Number.isFinite(targetMs)) return null;
+
+  const refDate = referenceDateIso
+    ? referenceDateIso.trim().slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+  const refMs = Date.parse(`${refDate}T00:00:00.000Z`);
+  if (!Number.isFinite(refMs)) return null;
+
+  return Math.max(0, Math.floor((refMs - targetMs) / (24 * 60 * 60 * 1000)));
+}
+
+export function getAvailabilityStatusInfo(
+  property: Property,
+  referenceDateIso?: string
+): AvailabilityStatusInfo {
+  if (isHistoricalDatasetProperty(property)) {
+    return {
+      isApplicable: true,
+      confirmationDate: property.specs?.historicalDataset?.postedOn,
+      isCurrentlyAvailable: false,
+      isStale: true,
+      daysSinceConfirmed: null,
+      statusTone: 'unconfirmed',
+      shortBadgeLabel: 'Historical (Unavailable)',
+      statusLabel: 'Historical April–July 2022 Archive (Unavailable)',
+      warningText: 'Historical dataset record — not an active available property.',
+    };
+  }
+
+  if (!isGenuineImportedProperty(property)) {
+    return {
+      isApplicable: false,
+      isCurrentlyAvailable: property.approvalStatus === 'approved' && property.isPublished !== false,
+      isStale: false,
+      daysSinceConfirmed: null,
+      statusTone: 'confirmed',
+      shortBadgeLabel: 'Standard Listing',
+      statusLabel: 'Standard Listing',
+    };
+  }
+
+  const confirmationDate = property.sourceDetails?.availabilityConfirmationDate?.trim() || undefined;
+  const daysSinceConfirmed = computeDaysSinceIsoDate(confirmationDate, referenceDateIso);
+  const isStale =
+    !confirmationDate ||
+    daysSinceConfirmed === null ||
+    daysSinceConfirmed > AVAILABILITY_STALE_DAYS;
+  const confirmedFlag = Boolean(property.sourceDetails?.isCurrentlyAvailable);
+
+  if (!confirmedFlag) {
+    return {
+      isApplicable: true,
+      confirmationDate,
+      isCurrentlyAvailable: false,
+      isStale,
+      daysSinceConfirmed,
+      statusTone: isStale ? 'stale' : 'unconfirmed',
+      shortBadgeLabel: isStale
+        ? 'Availability Unconfirmed · Stale Date'
+        : 'Availability Unconfirmed',
+      statusLabel: confirmationDate
+        ? `Live Availability Unconfirmed (Last checked ${confirmationDate}${daysSinceConfirmed !== null ? `, ${daysSinceConfirmed}d ago` : ''})`
+        : 'Live Availability Unconfirmed',
+      warningText: confirmationDate
+        ? `Details & source may be reviewed independently, but live vacancy is NOT assumed. Last source check: ${confirmationDate}${daysSinceConfirmed !== null ? ` (${daysSinceConfirmed} days ago)` : ''}.`
+        : 'Live availability has not been confirmed for this imported listing.',
+    };
+  }
+
+  if (isStale) {
+    return {
+      isApplicable: true,
+      confirmationDate,
+      isCurrentlyAvailable: false,
+      isStale: true,
+      daysSinceConfirmed,
+      statusTone: 'stale',
+      shortBadgeLabel:
+        daysSinceConfirmed !== null
+          ? `Stale Availability (${daysSinceConfirmed}d ago)`
+          : 'Stale Availability',
+      statusLabel: `Stale Availability Confirmation (${confirmationDate || 'Unknown date'})`,
+      warningText: `Availability confirmation from ${confirmationDate || 'unknown date'} is over ${AVAILABILITY_STALE_DAYS} days old${daysSinceConfirmed !== null ? ` (${daysSinceConfirmed} days)` : ''}. Re-confirm vacancy directly before visiting.`,
+    };
+  }
+
+  return {
+    isApplicable: true,
+    confirmationDate,
+    isCurrentlyAvailable: true,
+    isStale: false,
+    daysSinceConfirmed,
+    statusTone: 'confirmed',
+    shortBadgeLabel: `Confirmed Available (${confirmationDate})`,
+    statusLabel: `Availability Confirmed on ${confirmationDate}`,
+  };
 }
 
 export function resolveSourceCategory(property: Property): PropertySourceCategory {
@@ -156,6 +297,16 @@ export function normalizePropertySourceDetails(property: Property): PropertySour
     property.specs?.historicalDataset?.communityDataStatus ||
     property.communityBreakdown?.status;
   const notes = property.sourceDetails?.verificationNotes?.trim() || undefined;
+  const isGenuineManual =
+    Boolean(property.sourceDetails?.isGenuineManualImport) ||
+    String(property.id || '').startsWith('GEN-BLR-');
+  const availabilityConfirmationDate =
+    property.sourceDetails?.availabilityConfirmationDate?.trim() || undefined;
+  const contactConsent = Boolean(property.sourceDetails?.contactConsent);
+  const contactInfo =
+    contactConsent && property.sourceDetails?.contactInfo?.trim()
+      ? property.sourceDetails.contactInfo.trim()
+      : undefined;
 
   return {
     sourceCategory,
@@ -176,6 +327,17 @@ export function normalizePropertySourceDetails(property: Property): PropertySour
     property.sourceDetails?.lastVerifiedAt
       ? { lastVerifiedAt: property.sourceDetails.lastVerifiedAt }
       : {}),
+    ...(isGenuineManual ? { isGenuineManualImport: true } : {}),
+    ...(availabilityConfirmationDate ? { availabilityConfirmationDate } : {}),
+    ...(isGenuineManual
+      ? { isCurrentlyAvailable: Boolean(property.sourceDetails?.isCurrentlyAvailable) }
+      : {}),
+    ...(property.sourceDetails?.availabilityConfirmedAt
+      ? { availabilityConfirmedAt: property.sourceDetails.availabilityConfirmedAt }
+      : {}),
+    ...(isGenuineManual ? { contactConsent } : {}),
+    ...(contactInfo ? { contactInfo } : {}),
+    ...(property.sourceDetails?.csvBatchId ? { csvBatchId: property.sourceDetails.csvBatchId } : {}),
     lastUpdatedAt,
   };
 }
@@ -189,6 +351,10 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     details.communityDataStatus === 'unknown' ||
     property.specs?.historicalDataset?.communityDataStatus === 'unknown' ||
     property.communityBreakdown?.status === 'unknown';
+  const isGenuineManualImport = isGenuineImportedProperty(property);
+  const availabilityInfo = getAvailabilityStatusInfo(property);
+  const consentedContact =
+    details.contactConsent && details.contactInfo ? details.contactInfo : undefined;
 
   if (sourceCategory === 'sample_dataset') {
     const isPendingSample =
@@ -197,6 +363,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     return {
       isSample: true,
       isHistorical: false,
+      isGenuineManualImport: false,
       isVerifiedOwner: false,
       isVerifiedListing: false,
       communityDataUnknown,
@@ -213,6 +380,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
       datasetDate: details.datasetDate,
       verificationNotes: details.verificationNotes,
       lastUpdatedAt,
+      availabilityInfo,
     };
   }
 
@@ -220,6 +388,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     return {
       isSample: false,
       isHistorical: true,
+      isGenuineManualImport: false,
       isVerifiedOwner: false,
       isVerifiedListing: false,
       communityDataUnknown: true,
@@ -234,6 +403,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
       datasetDate: details.datasetDate,
       verificationNotes: details.verificationNotes,
       lastUpdatedAt,
+      availabilityInfo,
     };
   }
 
@@ -241,6 +411,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     return {
       isSample: false,
       isHistorical: false,
+      isGenuineManualImport,
       isVerifiedOwner: true,
       isVerifiedListing: true,
       communityDataUnknown,
@@ -248,14 +419,18 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
       sourceLabel,
       sourceName: details.sourceName,
       verificationTone: 'verified',
-      badgeLabel: 'Verified',
-      verificationLabel: 'Verified Listing',
+      badgeLabel: isGenuineManualImport ? 'Verified Details' : 'Verified',
+      verificationLabel: isGenuineManualImport
+        ? 'Verified Details & Source (Availability Tracked Separately)'
+        : 'Verified Listing',
       referenceOrReraId: details.referenceOrReraId,
       sourceUrl: details.sourceUrl,
       datasetDate: details.datasetDate,
       verificationNotes: details.verificationNotes,
       lastUpdatedAt,
       lastVerifiedAt: details.lastVerifiedAt,
+      availabilityInfo,
+      consentedContact,
     };
   }
 
@@ -263,6 +438,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     return {
       isSample: false,
       isHistorical: false,
+      isGenuineManualImport,
       isVerifiedOwner: false,
       isVerifiedListing: false,
       communityDataUnknown,
@@ -277,6 +453,8 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
       datasetDate: details.datasetDate,
       verificationNotes: details.verificationNotes,
       lastUpdatedAt,
+      availabilityInfo,
+      consentedContact,
     };
   }
 
@@ -284,6 +462,7 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
   return {
     isSample: false,
     isHistorical: false,
+    isGenuineManualImport,
     isVerifiedOwner: false,
     isVerifiedListing: false,
     communityDataUnknown,
@@ -291,13 +470,15 @@ export function getPropertySourceInfo(property: Property): PropertySourceInfo {
     sourceLabel,
     sourceName: details.sourceName,
     verificationTone: 'pending',
-    badgeLabel: isChangesRequested ? 'Changes Requested' : 'Pending Verification',
-    verificationLabel: isChangesRequested ? 'Changes Requested' : 'Pending Verification',
+    badgeLabel: isChangesRequested ? 'Changes Requested' : 'Pending Audit',
+    verificationLabel: isChangesRequested ? 'Changes Requested' : 'Pending Audit',
     referenceOrReraId: details.referenceOrReraId,
     sourceUrl: details.sourceUrl,
     datasetDate: details.datasetDate,
     verificationNotes: details.verificationNotes,
     lastUpdatedAt,
+    availabilityInfo,
+    consentedContact,
   };
 }
 
@@ -310,9 +491,13 @@ export function getDatasetCounts(properties: Property[]) {
   let ownerSubmittedCount = 0;
   let agentSubmittedCount = 0;
   let verifiedSourceCount = 0;
+  let genuineImportedCount = 0;
 
   for (const prop of properties) {
     const info = getPropertySourceInfo(prop);
+    if (info.isGenuineManualImport) {
+      genuineImportedCount += 1;
+    }
     if (info.sourceCategory === 'sample_dataset') {
       sampleCount += 1;
     } else if (info.sourceCategory === 'historical_dataset') {
@@ -338,6 +523,7 @@ export function getDatasetCounts(properties: Property[]) {
     totalCount: properties.length,
     sampleCount,
     historicalDatasetCount,
+    genuineImportedCount,
     verifiedCount,
     pendingCount,
     rejectedCount,

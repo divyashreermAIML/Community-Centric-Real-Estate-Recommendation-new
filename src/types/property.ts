@@ -1,3 +1,5 @@
+import type { PropertyCurrentMarketBenchmark } from '../utils/currentMarketBenchmark.ts';
+
 export type PropertyCategory = 'Student PG' | 'Residential' | 'Commercial';
 
 export type VerificationStatus =
@@ -34,6 +36,13 @@ export interface PropertySourceDetails {
   verificationNotes?: string;
   lastVerifiedAt?: string;
   lastUpdatedAt?: string;
+  isGenuineManualImport?: boolean;
+  availabilityConfirmationDate?: string;
+  isCurrentlyAvailable?: boolean;
+  availabilityConfirmedAt?: string;
+  contactConsent?: boolean;
+  contactInfo?: string;
+  csvBatchId?: string;
 }
 
 export interface TransportDetails {
@@ -80,6 +89,8 @@ export interface PropertySpecs {
   areaSqFt: number;
   occupancyOrType: string;
   furnishing: 'Fully Furnished' | 'Semi-Furnished' | 'Unfurnished' | 'Plug & Play Commercial';
+  residentialBhk?: string | null;
+  pgRoomSharing?: string | null;
   historicalDataset?: HistoricalDatasetMetadata;
 }
 
@@ -152,9 +163,31 @@ export interface ScoreSubFactor {
   explanation: string;
 }
 
+export interface HybridMlValuation {
+  predictedRent: number;
+  intervalLow: number;
+  intervalHigh: number;
+  actualRent: number | null;
+  differenceAmount: number | null;
+  differencePercent: number | null;
+  valuationStatus: 'below_estimate' | 'near_estimate' | 'above_estimate' | 'no_actual_rent';
+  valuationLabel: string;
+  domainApplicability: 'direct_residential' | 'non_residential_reference';
+  domainNote: string;
+  priceFairnessScore: number;
+  hybridAdjustmentPoints: number;
+  explanation: string;
+  modelName: string;
+  modelR2: number;
+  modelMaeInr: number;
+}
+
 export interface RecommendationResult {
   property: Property;
-  suitabilityScore: number; // 0-100
+  suitabilityScore: number; // 0-100 (Hybrid MCDA + ML when ML valuation is attached)
+  mcdaBaseScore?: number; // Pure deterministic MCDA 0-100 score before bounded ML adjustment
+  mlValuation?: HybridMlValuation;
+  currentMarketComparison?: PropertyCurrentMarketBenchmark | null;
   rank: number;
   matchType: 'exact' | 'over_budget_alternative' | 'partial_alternative';
   budgetStatus: 'within_budget' | 'below_min_budget' | 'over_budget' | 'unknown';

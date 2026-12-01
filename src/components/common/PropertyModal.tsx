@@ -15,7 +15,8 @@ import {
   ShieldCheck,
   Database,
   Clock,
-  ExternalLink
+  ExternalLink,
+  Phone
 } from 'lucide-react';
 import { 
   resolvePropertyImageUrl, 
@@ -25,10 +26,12 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { submitPropertyEnquiryViaApi } from '../../utils/storage';
 import {
+  getGenuineConfigurationLabel,
   getPropertySourceInfo,
   isApprovedPublicProperty,
   sanitizeProvenanceUrl,
 } from '../../utils/propertySource';
+import { PropertyMlPredictionPanel } from './AiRentalPricePredictionCard';
 
 interface PropertyModalProps {
   property: Property | null;
@@ -75,6 +78,7 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
 
   const isPublishedPublic = isApprovedPublicProperty(property);
   const sourceInfo = getPropertySourceInfo(property);
+  const configLabel = getGenuineConfigurationLabel(property);
   const safeSourceUrl = sanitizeProvenanceUrl(sourceInfo.sourceUrl);
   const formattedUpdatedAt = sourceInfo.lastUpdatedAt
     ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
@@ -179,7 +183,7 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                 className="w-full h-full object-cover"
               />
               <div className="absolute bottom-3 right-3 bg-white/95 text-slate-800 text-xs px-2.5 py-1 rounded shadow-xs font-mono">
-                {property.specs.areaSqFt} sq.ft
+                {property.specs.areaSqFt > 0 ? `${property.specs.areaSqFt} sq.ft` : 'Area not specified'}
               </div>
             </div>
 
@@ -216,8 +220,14 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
 
                 <div className="mt-3 pt-2.5 border-t border-slate-200/60 grid grid-cols-2 gap-2 text-xs">
                   <div>
-                    <span className="text-slate-400 block text-[10px]">Type / Layout</span>
-                    <span className="font-medium text-slate-800">{property.specs.occupancyOrType}</span>
+                    <span className="text-slate-400 block text-[10px]">
+                      {property.category === 'Student PG'
+                        ? 'PG Room Sharing'
+                        : property.category === 'Residential'
+                          ? 'BHK Configuration'
+                          : 'Type / Layout'}
+                    </span>
+                    <span className="font-medium text-slate-800">{configLabel}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px]">Furnishing State</span>
@@ -262,7 +272,8 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                       <span className="text-amber-800 font-medium">Unknown / Unavailable</span>
                     ) : (
                       <>
-                        <span className="font-mono tabular-nums font-semibold text-[#144234]">{property.distance} km</span> ({property.nearestHub})
+                        <span className="font-mono tabular-nums font-semibold text-[#144234]">{property.distance} km</span>{' '}
+                        ({property.nearestHub || 'Local Hub'})
                       </>
                     )}
                   </div>
@@ -270,6 +281,34 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Availability Confirmation & Freshness Notice (Genuine CSV Imports) */}
+          {sourceInfo.isGenuineManualImport && sourceInfo.availabilityInfo.isApplicable && (
+            <div
+              className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                sourceInfo.availabilityInfo.statusTone === 'confirmed'
+                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                  : sourceInfo.availabilityInfo.statusTone === 'stale'
+                    ? 'bg-rose-50/90 border-rose-200 text-rose-950'
+                    : 'bg-amber-50/90 border-amber-200 text-amber-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>{sourceInfo.availabilityInfo.statusLabel}</span>
+                </span>
+                {sourceInfo.availabilityInfo.confirmationDate && (
+                  <span className="font-mono text-[11px] bg-white/80 px-2 py-0.5 rounded border border-black/10">
+                    Confirmed Date: {sourceInfo.availabilityInfo.confirmationDate}
+                  </span>
+                )}
+              </div>
+              {sourceInfo.availabilityInfo.warningText && (
+                <p className="text-[11px] opacity-90">{sourceInfo.availabilityInfo.warningText}</p>
+              )}
+            </div>
+          )}
 
           {/* Description */}
           <div>
@@ -351,6 +390,9 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
             </div>
           )}
 
+          {/* AI Rental Price Prediction (Supervised Random Forest Valuation) */}
+          <PropertyMlPredictionPanel property={property} />
+
           {/* Granular Community Living Index Breakdown */}
           <div className="border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -421,8 +463,51 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
             </div>
           </div>
 
-          {/* Contact Owner / Send Enquiry Section */}
-          {isPublishedPublic && (
+          {/* Verified Source Link & Consented Contact for Genuine Manual Imports vs Standard Enquiry Form */}
+          {isPublishedPublic && sourceInfo.isGenuineManualImport ? (
+            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                    <Phone className="w-4 h-4 text-[#144234]" />
+                    <span>Original Listing Source & Consented Contact</span>
+                  </h4>
+                  <p className="text-slate-500 mt-0.5">
+                    Contact the original provider directly to confirm live room/unit availability before visiting.
+                  </p>
+                </div>
+                {safeSourceUrl && (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 text-xs font-semibold bg-[#144234] hover:bg-[#1B5441] text-white rounded-lg transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <span>Open Original Source</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/70">
+                <div>
+                  <span className="text-slate-500">Collected Source: </span>
+                  <span className="font-semibold text-slate-800">{sourceInfo.sourceName}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Provider Contact: </span>
+                  {sourceInfo.consentedContact ? (
+                    <span className="font-mono font-semibold text-[#144234]">
+                      {sourceInfo.consentedContact} (Consent Granted)
+                    </span>
+                  ) : (
+                    <span className="text-amber-800 font-medium">
+                      Withheld — explicit contact consent not granted
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : isPublishedPublic && (
             <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -562,6 +647,20 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                   <span className="font-mono font-medium">{formattedVerifiedAt}</span>
                 </div>
               )}
+              {sourceInfo.isGenuineManualImport && (
+                <>
+                  <div>
+                    <span className="opacity-70">Availability Confirmation Date: </span>
+                    <span className="font-mono font-medium">
+                      {sourceInfo.availabilityInfo.confirmationDate || 'Not recorded'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="opacity-70">Live Availability Status: </span>
+                    <span className="font-semibold">{sourceInfo.availabilityInfo.shortBadgeLabel}</span>
+                  </div>
+                </>
+              )}
               {sourceInfo.referenceOrReraId && (
                 <div>
                   <span className="opacity-70">Reference / RERA ID: </span>
@@ -589,9 +688,11 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                 ? `Sample Dataset Notice: This record (${property.verificationStatus}) is part of the academic Bengaluru sample dataset for decision-support evaluation and is NOT a verified real-world property listing.`
                 : sourceInfo.isHistorical
                   ? `Historical Dataset Notice: Archival record from ${sourceInfo.sourceName}${sourceInfo.datasetDate ? ` (Posted ${sourceInfo.datasetDate})` : ''}. Not currently available for booking or verified.`
-                  : sourceInfo.isVerifiedListing
-                    ? `Verified Listing Notice: Reviewed and approved by CivicRealms administration (${property.verificationStatus}).`
-                    : `Pending / Moderation Notice: Current workflow status is ${sourceInfo.verificationLabel}. Only Admin-approved listings are shown in public recommendations and maps.`}
+                  : sourceInfo.isGenuineManualImport && sourceInfo.isVerifiedListing
+                    ? `Verified Details & Source Notice: Admin confirmed listing attributes and source (${sourceInfo.sourceName}). Live vacancy is tracked separately via the Availability Confirmation Date above and is never auto-assumed.`
+                    : sourceInfo.isVerifiedListing
+                      ? `Verified Listing Notice: Reviewed and approved by CivicRealms administration (${property.verificationStatus}).`
+                      : `Pending / Moderation Notice: Current workflow status is ${sourceInfo.verificationLabel}. Only Admin-approved listings are shown in public recommendations and maps.`}
               {sourceInfo.verificationNotes ? ` Notes: ${sourceInfo.verificationNotes}` : ''}
             </p>
           </div>

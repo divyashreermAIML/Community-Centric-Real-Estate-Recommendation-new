@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Property, PropertyCategory } from '../types/property';
 import { LeafletMap } from '../components/map/LeafletMap';
-import { BENGALURU_LOCALITIES } from '../data/initialProperties';
 import { MapPin, Building, Train, ShieldCheck, ArrowUpRight, Filter, Database, Clock } from 'lucide-react';
 import { 
   resolvePropertyImageUrl, 
@@ -9,10 +8,12 @@ import {
   DEFAULT_FALLBACK_IMAGE 
 } from '../utils/imageUtils';
 import {
+  getGenuineConfigurationLabel,
   getPropertySourceInfo,
   isApprovedPublicProperty,
 } from '../utils/propertySource';
 import {
+  getAvailableLocalityOptions,
   normalizePropertyCategory,
   propertyMatchesLocality,
 } from '../utils/amenities';
@@ -36,6 +37,11 @@ export const MapPage: React.FC<MapPageProps> = ({
   const publicProperties = useMemo(
     () => properties.filter(isApprovedPublicProperty),
     [properties]
+  );
+
+  const availableLocalities = useMemo(
+    () => getAvailableLocalityOptions(publicProperties),
+    [publicProperties]
   );
 
   // Keep Location Inspector synchronized when external selectedProperty changes
@@ -131,7 +137,7 @@ export const MapPage: React.FC<MapPageProps> = ({
             onChange={(e) => setSelectedLocality(e.target.value)}
             className="text-xs p-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#144234]"
           >
-            {BENGALURU_LOCALITIES.map(loc => (
+            {availableLocalities.map(loc => (
               <option key={loc} value={loc}>
                 {loc}
               </option>
@@ -236,29 +242,80 @@ export const MapPage: React.FC<MapPageProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-slate-500">
+                    {activeProperty.category === 'Student PG' ? 'Room Sharing:' : 'Configuration:'}
+                  </span>
+                  <span className="font-medium text-slate-800 text-right">
+                    {getGenuineConfigurationLabel(activeProperty)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-slate-500">Transit Hub:</span>
                   <span className="font-medium text-slate-800 truncate max-w-[180px] text-right">
-                    {activeProperty.distance} km from {activeProperty.nearestHub}
+                    {sourceInfo.isHistorical ||
+                    !Number.isFinite(activeProperty.distance) ||
+                    activeProperty.distance < 0
+                      ? activeProperty.nearestHub
+                        ? `${activeProperty.nearestHub} (Distance not verified)`
+                        : 'Hub distance not verified'
+                      : `${activeProperty.distance} km from ${activeProperty.nearestHub || 'Local Hub'}`}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Community Score:</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    {activeProperty.communityScore}/100
-                  </span>
+                  {sourceInfo.communityDataUnknown ? (
+                    <span className="font-semibold text-amber-800">Unknown</span>
+                  ) : (
+                    <span className="font-mono font-bold text-slate-900">
+                      {activeProperty.communityScore}/100
+                    </span>
+                  )}
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Nearest Metro:</span>
-                  <span className="text-slate-800 truncate max-w-[180px] text-right">
-                    {activeProperty.transport.nearestMetroStation} ({activeProperty.transport.distanceToMetroKm} km)
-                  </span>
+                  {sourceInfo.isHistorical ||
+                  activeProperty.transport?.transportDataStatus === 'unknown' ? (
+                    <span className="text-amber-800 font-medium text-right">
+                      Metro distance not verified
+                    </span>
+                  ) : (
+                    <span className="text-slate-800 truncate max-w-[180px] text-right">
+                      {activeProperty.transport.nearestMetroStation} ({activeProperty.transport.distanceToMetroKm} km)
+                    </span>
+                  )}
                 </div>
                 <div className="flex justify-between pt-1.5 border-t border-slate-200/70">
                   <span className="text-slate-500">Data Source:</span>
                   <span className="font-medium text-slate-800 truncate max-w-[180px] text-right" title={sourceInfo.sourceName}>
-                    {sourceInfo.sourceLabel}
+                    {sourceInfo.isGenuineManualImport ? sourceInfo.sourceName : sourceInfo.sourceLabel}
                   </span>
                 </div>
+                {sourceInfo.isGenuineManualImport && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Availability:</span>
+                      <span
+                        className={`font-semibold text-right ${
+                          sourceInfo.availabilityInfo.statusTone === 'confirmed'
+                            ? 'text-emerald-700'
+                            : sourceInfo.availabilityInfo.statusTone === 'stale'
+                              ? 'text-rose-700'
+                              : 'text-amber-800'
+                        }`}
+                      >
+                        {sourceInfo.availabilityInfo.shortBadgeLabel}
+                      </span>
+                    </div>
+                    {sourceInfo.availabilityInfo.confirmationDate && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Last Check Date:</span>
+                        <span className="font-mono text-slate-700">
+                          {sourceInfo.availabilityInfo.confirmationDate}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
                 {updatedLabel && (
                   <div className="flex justify-between">
                     <span className="text-slate-500">Last Updated:</span>

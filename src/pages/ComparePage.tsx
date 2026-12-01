@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { Property, RecommendationPreferences } from '../types/property';
 import { calculatePropertySuitability } from '../utils/recommendationEngine';
-import { getPropertySourceInfo } from '../utils/propertySource';
+import {
+  getGenuineConfigurationLabel,
+  getPropertySourceInfo,
+  sanitizeProvenanceUrl,
+} from '../utils/propertySource';
 import { 
   GitCompare, 
   Trash2, 
@@ -16,7 +20,8 @@ import {
   Clock,
   AlertCircle,
   Info,
-  Building
+  Building,
+  ExternalLink
 } from 'lucide-react';
 import { 
   resolvePropertyImageUrl, 
@@ -54,10 +59,16 @@ export const ComparePage: React.FC<ComparePageProps> = ({
     suitability: calculatePropertySuitability(p, preferences)
   }));
 
-  // Find "best" values to highlight
+  // Find "best" values to highlight (only over verified / valid numeric metrics)
   const minRent = scoredProps.length > 0 ? Math.min(...scoredProps.map(s => s.property.rent)) : 0;
-  const minDistance = scoredProps.length > 0 ? Math.min(...scoredProps.map(s => s.property.distance)) : 0;
-  const maxCommunity = scoredProps.length > 0 ? Math.max(...scoredProps.map(s => s.property.communityScore)) : 0;
+  const verifiedDistances = scoredProps
+    .map(s => s.property.distance)
+    .filter(d => Number.isFinite(d) && d >= 0);
+  const minDistance = verifiedDistances.length > 0 ? Math.min(...verifiedDistances) : null;
+  const verifiedCommunityScores = scoredProps
+    .filter(s => !s.suitability.breakdown.community.isUnknown && s.property.communityScore > 0)
+    .map(s => s.property.communityScore);
+  const maxCommunity = verifiedCommunityScores.length > 0 ? Math.max(...verifiedCommunityScores) : null;
   const maxSuitability = scoredProps.length > 0 ? Math.max(...scoredProps.map(s => s.suitability.suitabilityScore)) : 0;
 
   // Unselected properties for dropdown
@@ -277,22 +288,36 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Distance & Hub Proximity</td>
                   {scoredProps.map(({ property }) => {
-                    const isBest = property.distance === minDistance;
+                    const hasDistance = Number.isFinite(property.distance) && property.distance >= 0;
+                    const isBest = hasDistance && minDistance !== null && property.distance === minDistance;
                     return (
                       <td key={property.id} className="p-4">
-                        <div className="flex items-center gap-1.5 text-slate-800">
-                          <span className="font-mono tabular-nums font-bold text-sm">
-                            {property.distance} km
-                          </span>
-                          {isBest && (
-                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
-                              Closest
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          to {property.nearestHub}
-                        </div>
+                        {hasDistance ? (
+                          <>
+                            <div className="flex items-center gap-1.5 text-slate-800">
+                              <span className="font-mono tabular-nums font-bold text-sm">
+                                {property.distance} km
+                              </span>
+                              {isBest && (
+                                <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+                                  Closest
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              to {property.nearestHub || 'Local Hub'}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-xs font-medium text-amber-800">
+                              Hub distance not verified
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {property.nearestHub ? `Landmark: ${property.nearestHub}` : 'Hub proximity unverified'}
+                            </div>
+                          </>
+                        )}
                         <div className="text-[10px] text-slate-400">{property.location}</div>
                       </td>
                     );
@@ -302,24 +327,44 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 {/* 5. Public Transport */}
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Public Transport Access</td>
-                  {scoredProps.map(({ property }) => (
-                    <td key={property.id} className="p-4 space-y-1">
-                      <div className="flex items-center gap-1.5 text-slate-800 font-medium">
-                        <Train className="w-3.5 h-3.5 text-[#144234]" />
-                        <span>
-                          {property.transport.metroConnectivity
-                            ? `${property.transport.distanceToMetroKm} km to Metro`
-                            : 'No direct metro'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {property.transport.nearestMetroStation}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {property.transport.busStopProximity}
-                      </div>
-                    </td>
-                  ))}
+                  {scoredProps.map(({ property }) => {
+                    const sourceInfo = getPropertySourceInfo(property);
+                    const isTransportUnknown =
+                      sourceInfo.isHistorical ||
+                      property.transport?.transportDataStatus === 'unknown';
+                    return (
+                      <td key={property.id} className="p-4 space-y-1">
+                        {isTransportUnknown ? (
+                          <>
+                            <div className="flex items-center gap-1.5 text-amber-800 font-medium">
+                              <Train className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span>Metro distance not verified</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Transit proximity unverified
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-1.5 text-slate-800 font-medium">
+                              <Train className="w-3.5 h-3.5 text-[#144234]" />
+                              <span>
+                                {property.transport.metroConnectivity
+                                  ? `${property.transport.distanceToMetroKm} km to Metro`
+                                  : 'No direct metro'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {property.transport.nearestMetroStation}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              {property.transport.busStopProximity}
+                            </div>
+                          </>
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
 
                 {/* 6. Community Score */}
@@ -328,6 +373,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   {scoredProps.map(({ property, suitability }) => {
                     const isBest =
                       !suitability.breakdown.community.isUnknown &&
+                      maxCommunity !== null &&
                       property.communityScore === maxCommunity;
                     return (
                       <td key={property.id} className="p-4">
@@ -370,16 +416,29 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 {/* 7. Specs & Layout */}
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Specifications & Area</td>
-                  {scoredProps.map(({ property }) => (
-                    <td key={property.id} className="p-4">
-                      <div className="font-medium text-slate-800">
-                        {property.specs.occupancyOrType}
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">
-                        {property.specs.areaSqFt} sq.ft · {property.specs.furnishing}
-                      </div>
-                    </td>
-                  ))}
+                  {scoredProps.map(({ property }) => {
+                    const configLabel = getGenuineConfigurationLabel(property);
+                    return (
+                      <td key={property.id} className="p-4">
+                        <div className="text-[10px] uppercase tracking-wide text-slate-400 font-semibold">
+                          {property.category === 'Student PG'
+                            ? 'PG Room Sharing'
+                            : property.category === 'Residential'
+                              ? 'BHK Configuration'
+                              : 'Unit Layout'}
+                        </div>
+                        <div className="font-medium text-slate-800">
+                          {configLabel}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {property.specs.areaSqFt > 0
+                            ? `${property.specs.areaSqFt} sq.ft`
+                            : 'Area not specified'}{' '}
+                          · {property.specs.furnishing}
+                        </div>
+                      </td>
+                    );
+                  })}
                 </tr>
 
                 {/* 8. Amenities Checklist */}
@@ -410,6 +469,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   <td className="p-4 font-semibold text-slate-700">Verification & Data Source</td>
                   {scoredProps.map(({ property }) => {
                     const sourceInfo = getPropertySourceInfo(property);
+                    const safeUrl = sanitizeProvenanceUrl(sourceInfo.sourceUrl);
                     const updatedDate = sourceInfo.lastUpdatedAt
                       ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
                           day: 'numeric',
@@ -418,7 +478,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                         })
                       : '';
                     return (
-                      <td key={property.id} className="p-4 space-y-1">
+                      <td key={property.id} className="p-4 space-y-1.5">
                         <div
                           className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded border ${
                             sourceInfo.verificationTone === 'verified'
@@ -454,6 +514,40 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                           {sourceInfo.sourceName}
                           {updatedDate ? ` · Updated ${updatedDate}` : ''}
                         </div>
+                        {sourceInfo.isGenuineManualImport && (
+                          <div className="pt-1 space-y-0.5 text-[10px]">
+                            <div
+                              className={`font-semibold ${
+                                sourceInfo.availabilityInfo.statusTone === 'confirmed'
+                                  ? 'text-emerald-700'
+                                  : sourceInfo.availabilityInfo.statusTone === 'stale'
+                                    ? 'text-rose-700'
+                                    : 'text-amber-800'
+                              }`}
+                            >
+                              {sourceInfo.availabilityInfo.shortBadgeLabel}
+                              {sourceInfo.availabilityInfo.confirmationDate
+                                ? ` · Check: ${sourceInfo.availabilityInfo.confirmationDate}`
+                                : ''}
+                            </div>
+                            {safeUrl && (
+                              <a
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#144234] underline"
+                              >
+                                <span>Source Link</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                            {sourceInfo.consentedContact && (
+                              <div className="text-slate-600 font-mono">
+                                Contact: {sourceInfo.consentedContact}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                     );
                   })}

@@ -55,7 +55,9 @@ import {
   History,
   Copy,
   RefreshCw,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { GenuineCsvImportPanel } from '../components/admin/GenuineCsvImportPanel';
 import {
   resolvePropertyImageUrl,
   CATEGORY_FALLBACK_IMAGES,
@@ -79,7 +81,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   const isAdmin = user?.role === 'admin';
 
   const [activeSection, setActiveSection] = useState<
-    'listings' | 'enquiries' | 'feedback' | 'users' | 'database'
+    'listings' | 'genuine_import' | 'enquiries' | 'feedback' | 'users' | 'database'
   >('listings');
   const [managedProperties, setManagedProperties] = useState<Property[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
@@ -705,6 +707,24 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
           <>
             <button
               type="button"
+              onClick={() => setActiveSection('genuine_import')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                activeSection === 'genuine_import'
+                  ? 'bg-[#144234] text-white shadow-xs'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Genuine CSV Import</span>
+              {dbStatus?.genuineProperties && (
+                <span className="px-1.5 py-0.2 rounded bg-black/10 text-[10px] font-mono">
+                  {dbStatus.genuineProperties.totalCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveSection('feedback')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 activeSection === 'feedback'
@@ -979,6 +999,19 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
           )}
         </div>
       </div>
+      )}
+
+      {/* Admin Genuine Property Collection & CSV Import Tab */}
+      {activeSection === 'genuine_import' && isAdmin && (
+        <GenuineCsvImportPanel
+          onSelectProperty={onSelectProperty}
+          onStatusToast={showToast}
+          onErrorToast={(msg) => setErrorMessage(msg)}
+          onPublicPropertiesRefresh={async () => {
+            await onPublicPropertiesRefresh?.();
+            await loadDatabaseConsole();
+          }}
+        />
       )}
 
       {/* Enquiries Inbox Tab */}
@@ -1268,7 +1301,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
           </div>
 
           {dbStatus && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-[10px] uppercase text-slate-400 font-semibold">Storage Mode</div>
                 <div className="font-bold text-slate-900 mt-0.5">{dbStatus.mode}</div>
@@ -1280,9 +1313,19 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[10px] uppercase text-slate-400 font-semibold">Schema Tables</div>
+                <div className="text-[10px] uppercase text-slate-400 font-semibold">Phase 2 Tables</div>
                 <div className={`font-bold mt-0.5 ${dbStatus.schemaReady ? 'text-emerald-700' : 'text-amber-700'}`}>
                   {dbStatus.schemaReady ? 'Ready' : 'Not Created Yet'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[10px] uppercase text-slate-400 font-semibold">Genuine CSV Table (003)</div>
+                <div
+                  className={`font-bold mt-0.5 ${
+                    dbStatus.genuineProperties?.tableReady ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {dbStatus.genuineProperties?.tableReady ? 'Ready' : 'Pending 003 SQL'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">

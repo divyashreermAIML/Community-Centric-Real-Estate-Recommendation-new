@@ -18,7 +18,10 @@ import {
   CATEGORY_FALLBACK_IMAGES, 
   DEFAULT_FALLBACK_IMAGE 
 } from '../../utils/imageUtils';
-import { getPropertySourceInfo } from '../../utils/propertySource';
+import {
+  getGenuineConfigurationLabel,
+  getPropertySourceInfo,
+} from '../../utils/propertySource';
 
 interface PropertyCardProps {
   property: Property;
@@ -42,6 +45,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   const [imgFailedCompletely, setImgFailedCompletely] = useState(false);
   const resolvedSrc = resolvePropertyImageUrl(property.imageUrl, property.category);
   const sourceInfo = getPropertySourceInfo(property);
+  const configLabel = getGenuineConfigurationLabel(property);
   const formattedUpdated = sourceInfo.lastUpdatedAt
     ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
         day: 'numeric',
@@ -145,12 +149,18 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
       <div className="p-4 flex-1 flex flex-col justify-between">
         <div>
           {/* Metadata line: Zero-pill discipline */}
-          <div className="flex items-center gap-2 text-xs text-slate-500 mb-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mb-1.5">
             <span className="font-medium text-[#144234]">{categoryLabels[property.category]}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-medium text-slate-700">{configLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{property.locality}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{property.distance} km to hub</span>
+            <span className="font-mono tabular-nums">
+              {Number.isFinite(property.distance) && property.distance >= 0
+                ? `${property.distance} km to hub`
+                : 'Hub distance not verified'}
+            </span>
           </div>
 
           {/* Title */}
@@ -169,15 +179,21 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           <div className="grid grid-cols-2 gap-2 text-xs py-2 border-y border-slate-100 mb-3">
             <div className="flex items-center gap-1.5 text-slate-600 truncate">
               <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="truncate">{property.nearestHub}</span>
+              <span className="truncate">{property.nearestHub || 'Hub not specified'}</span>
             </div>
             <div className="flex items-center gap-1.5 text-slate-600 truncate">
               <Train className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="truncate font-mono tabular-nums">
-                {property.transport.metroConnectivity 
-                  ? `${property.transport.distanceToMetroKm} km to Metro` 
-                  : 'Bus Network Only'}
-              </span>
+              {sourceInfo.isHistorical || property.transport?.transportDataStatus === 'unknown' ? (
+                <span className="truncate text-amber-800 font-medium">
+                  Metro distance not verified
+                </span>
+              ) : (
+                <span className="truncate font-mono tabular-nums">
+                  {property.transport.metroConnectivity 
+                    ? `${property.transport.distanceToMetroKm} km to Metro` 
+                    : 'Bus Network Only'}
+                </span>
+              )}
             </div>
           </div>
 
@@ -204,6 +220,28 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             </div>
           )}
 
+          {/* Availability Confirmation Notice for Genuine Imported Listings */}
+          {sourceInfo.isGenuineManualImport && sourceInfo.availabilityInfo.isApplicable && (
+            <div
+              className={`mb-2.5 px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
+                sourceInfo.availabilityInfo.statusTone === 'confirmed'
+                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                  : sourceInfo.availabilityInfo.statusTone === 'stale'
+                    ? 'bg-rose-50/80 border-rose-200 text-rose-900'
+                    : 'bg-amber-50/80 border-amber-200 text-amber-900'
+              }`}
+            >
+              <span className="font-semibold truncate">
+                {sourceInfo.availabilityInfo.shortBadgeLabel}
+              </span>
+              {sourceInfo.availabilityInfo.confirmationDate && (
+                <span className="font-mono text-[10px] shrink-0">
+                  Check: {sourceInfo.availabilityInfo.confirmationDate}
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Provenance & Last Updated Strip */}
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 mb-2">
             <span
@@ -216,7 +254,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               }`}
               title={sourceInfo.sourceName}
             >
-              Source: {sourceInfo.sourceLabel}
+              Source: {sourceInfo.isGenuineManualImport ? sourceInfo.sourceName : sourceInfo.sourceLabel}
             </span>
             {formattedUpdated && (
               <span className="text-[10px] text-slate-400 font-mono shrink-0">
@@ -231,9 +269,13 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           {/* Community Score Indicator */}
           <div className="flex items-center gap-1 text-xs text-slate-600">
             <span className="text-[11px] text-slate-400">Community:</span>
-            <span className="font-mono tabular-nums font-semibold text-[#144234]">
-              {property.communityScore}/100
-            </span>
+            {sourceInfo.communityDataUnknown ? (
+              <span className="font-semibold text-amber-800 text-[11px]">Unknown</span>
+            ) : (
+              <span className="font-mono tabular-nums font-semibold text-[#144234]">
+                {property.communityScore}/100
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

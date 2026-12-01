@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
-import { PropertyCategory } from '../types/property';
+import type { PropertyCategory } from '../types/property.ts';
 
 export const DEFAULT_FALLBACK_IMAGE = '/images/fallback_property.svg';
 

@@ -7,6 +7,7 @@ import {
   DEFAULT_FALLBACK_IMAGE 
 } from '../../utils/imageUtils';
 import {
+  getGenuineConfigurationLabel,
   getPropertySourceInfo,
   isApprovedPublicProperty,
 } from '../../utils/propertySource';
@@ -140,12 +141,15 @@ export function buildSafePopupElement(
 
   imageWrapper.appendChild(img);
 
+  const sourceInfo = getPropertySourceInfo(property);
+  const configLabel = getGenuineConfigurationLabel(property);
+
   const metaEl = document.createElement('div');
   metaEl.style.fontSize = '10px';
   metaEl.style.color = '#144234';
   metaEl.style.fontWeight = '600';
   metaEl.style.textTransform = 'uppercase';
-  metaEl.textContent = `${property.category} · ${property.locality}`;
+  metaEl.textContent = `${property.category} · ${configLabel} · ${property.locality}`;
 
   const titleEl = document.createElement('div');
   titleEl.style.fontSize = '13px';
@@ -174,24 +178,31 @@ export function buildSafePopupElement(
   rentUnitEl.style.fontSize = '11px';
   rentUnitEl.style.fontWeight = 'normal';
   rentUnitEl.style.color = '#64748b';
+  rentUnitEl.style.marginLeft = '1px';
   rentUnitEl.textContent = '/mo';
   rentEl.appendChild(rentUnitEl);
 
   const scoreEl = document.createElement('span');
   scoreEl.style.fontSize = '11px';
-  scoreEl.style.color = '#475569';
+  scoreEl.style.color = sourceInfo.communityDataUnknown ? '#92400e' : '#475569';
   scoreEl.style.fontWeight = '600';
-  scoreEl.textContent = `Score: ${property.communityScore}/100`;
+  scoreEl.textContent = sourceInfo.communityDataUnknown
+    ? 'Community: Unknown'
+    : `Score: ${property.communityScore}/100`;
 
   metricsRow.append(rentEl, scoreEl);
 
   const distanceEl = document.createElement('div');
   distanceEl.style.fontSize = '11px';
-  distanceEl.style.color = '#64748b';
-  distanceEl.style.marginBottom = '10px';
-  distanceEl.textContent = `${property.distance} km from ${property.nearestHub}`;
+  distanceEl.style.color = Number.isFinite(property.distance) && property.distance >= 0 ? '#64748b' : '#92400e';
+  distanceEl.style.marginBottom = '8px';
+  distanceEl.textContent =
+    Number.isFinite(property.distance) && property.distance >= 0
+      ? `${property.distance} km from ${property.nearestHub || 'Local Hub'}`
+      : property.nearestHub
+        ? `${property.nearestHub} (Distance not verified)`
+        : 'Hub distance not verified';
 
-  const sourceInfo = getPropertySourceInfo(property);
   const provenanceEl = document.createElement('div');
   provenanceEl.style.fontSize = '10px';
   provenanceEl.style.fontWeight = '600';
@@ -202,7 +213,9 @@ export function buildSafePopupElement(
       : sourceInfo.verificationTone === 'rejected'
         ? '#be123c'
         : '#b45309';
-  provenanceEl.textContent = `${sourceInfo.badgeLabel} · ${sourceInfo.sourceLabel}`;
+  provenanceEl.textContent = sourceInfo.isGenuineManualImport
+    ? `${sourceInfo.badgeLabel} · ${sourceInfo.availabilityInfo.shortBadgeLabel} · ${sourceInfo.sourceName}`
+    : `${sourceInfo.badgeLabel} · ${sourceInfo.sourceLabel}`;
 
   const detailsBtn = document.createElement('button');
   detailsBtn.type = 'button';

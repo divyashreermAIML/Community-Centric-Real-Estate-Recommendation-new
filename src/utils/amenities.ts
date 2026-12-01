@@ -202,6 +202,11 @@ const CANONICAL_LOCALITY_ALIASES: Record<string, string[]> = {
     'marathahali',
     'spice garden',
   ],
+  'JP Nagar': ['jp nagar', 'j p nagar', 'j.p. nagar', 'jayaprakash nagar'],
+  Banashankari: ['banashankari', 'bsk'],
+  Domlur: ['domlur', 'domluru'],
+  'Sarjapur Road': ['sarjapur road', 'sarjapur rd', 'sarjapura road', 'sarjapur'],
+  Yelahanka: ['yelahanka', 'yelahanka new town'],
 };
 
 function cleanAmenityKey(value: string): string {
@@ -489,16 +494,26 @@ export function normalizePropertyCategory(raw?: string | null): PropertyCategory
 }
 
 function extractBhkNumber(property: Property): number | null {
+  if (property.category !== 'Residential' || property.specs?.pgRoomSharing) {
+    return null;
+  }
   const histBhk = property.specs?.historicalDataset?.bhk;
   if (typeof histBhk === 'number' && Number.isFinite(histBhk) && histBhk > 0) {
     return Math.round(histBhk);
   }
-  const texts = [property.specs?.occupancyOrType || '', property.name || ''];
+  const texts = [
+    property.specs?.residentialBhk || '',
+    property.specs?.occupancyOrType || '',
+    property.name || '',
+  ];
   for (const t of texts) {
-    const m = t.match(/(\d+)\s*BHK/i);
-    if (m) {
-      const parsed = Number(m[1]);
+    const bhkMatch = t.match(/(\d+)\s*BHK/i);
+    if (bhkMatch) {
+      const parsed = Number(bhkMatch[1]);
       if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    if (/\b1\s*RK\b/i.test(t)) {
+      return 1;
     }
   }
   return null;
@@ -687,6 +702,30 @@ export function getAvailableAmenityOptions(properties: Property[]): string[] {
   }
 
   return options;
+}
+
+export function getAvailableLocalityOptions(
+  properties: Property[],
+  options?: { includeAllOption?: boolean }
+): string[] {
+  const includeAllOption = options?.includeAllOption !== false;
+  const seen = new Set<string>();
+  const localities: string[] = [];
+
+  for (const prop of properties) {
+    const raw = String(prop?.locality || '').trim();
+    if (!raw) continue;
+    const canonical = normalizeLocalityName(raw);
+    if (!canonical || cleanAmenityKey(canonical) === 'all localities') continue;
+    const key = cleanAmenityKey(canonical);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    localities.push(canonical);
+  }
+
+  localities.sort((a, b) => a.localeCompare(b, 'en-IN', { sensitivity: 'base' }));
+
+  return includeAllOption ? ['All Localities', ...localities] : localities;
 }
 
 export interface MissingAmenityDiagnostic {

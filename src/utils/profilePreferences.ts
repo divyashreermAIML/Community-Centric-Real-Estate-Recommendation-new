@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { UserPersona, UserProfile } from '../types/auth';
-import type { RecommendationPreferences } from '../types/property';
+import type { UserPersona, UserProfile } from '../types/auth.ts';
+import type { RecommendationPreferences } from '../types/property.ts';
 
 export function derivePreferencesFromPersona(
   persona: UserPersona,

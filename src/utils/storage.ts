@@ -1,11 +1,15 @@
-import { Property, RecommendationPreferences, VerificationStatus } from '../types/property';
-import { INITIAL_PROPERTIES } from '../data/initialProperties';
-import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../data/illustrativeDemoProperties';
-import { resolvePropertyImageUrl } from './imageUtils';
+import type { Property, RecommendationPreferences, VerificationStatus } from '../types/property.ts';
+import { INITIAL_PROPERTIES } from '../data/initialProperties.ts';
+import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../data/illustrativeDemoProperties.ts';
+import { resolvePropertyImageUrl } from './imageUtils.ts';
 import {
   isApprovedPublicProperty,
   normalizePropertySourceDetails,
-} from './propertySource';
+} from './propertySource.ts';
+import type {
+  CurrentMarketBenchmarkRecord,
+  CurrentMarketSummaryResponse,
+} from './currentMarketBenchmark.ts';
 
 const PROPERTIES_STORAGE_KEY = 'creds_bengaluru_properties_v2';
 const LEGACY_STORAGE_KEY = 'creds_bengaluru_properties_v1';
@@ -40,8 +44,12 @@ const sanitizeAndNormalizeProperties = (props: Property[]): Property[] => {
     const approvalStatus = p.approvalStatus || (isPendingSample ? 'pending' : 'approved');
     const isPublished =
       typeof p.isPublished === 'boolean' ? p.isPublished : approvalStatus === 'approved';
-    const isSample =
-      typeof p.isSample === 'boolean'
+    const isGenuine =
+      Boolean(p.sourceDetails?.isGenuineManualImport) ||
+      String(p.id || '').startsWith('GEN-BLR-');
+    const isSample = isGenuine
+      ? false
+      : typeof p.isSample === 'boolean'
         ? p.isSample
         : p.dataSourceType === 'sample' ||
           p.sourceDetails?.sourceCategory === 'sample_dataset' ||
@@ -171,6 +179,123 @@ export const fetchHistoricalInsightsFromApi = async (): Promise<HistoricalInsigh
   return data as HistoricalInsightsResponse;
 };
 
+export interface MlModelInfoResponse {
+  modelName: string;
+  primaryModelId: 'random_forest';
+  trainedAt: string;
+  randomSeed: number;
+  split: {
+    strategy: string;
+    trainRatio: number;
+    trainCount: number;
+    testCount: number;
+  };
+  datasetMetadata: {
+    datasetName: string;
+    cityScope: string;
+    dateRange: { earliest: string; latest: string };
+    totalCleanedRows: number;
+    uniqueLocalitiesCount: number;
+    rentDistribution: {
+      min: number;
+      p25: number;
+      median: number;
+      mean: number;
+      p75: number;
+      max: number;
+    };
+  };
+  evaluationMetrics: {
+    primary: import('./mlRentModel').ModelEvaluationMetrics;
+    comparison: import('./mlRentModel').ModelEvaluationMetrics[];
+    testResidualCoverage: {
+      treeIntervalEmpiricalCoveragePercent: number;
+      testMeanAbsoluteErrorInr: number;
+      testRmseInr: number;
+    };
+  };
+  featureImportances: import('./mlRentModel').GlobalFeatureImportance[];
+  disclaimer: string;
+}
+
+export const fetchMlModelInfoFromApi = async (): Promise<MlModelInfoResponse> => {
+  const res = await fetch('/api/ml/model-info', { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load ML model metadata.');
+  }
+  return data as MlModelInfoResponse;
+};
+
+export const fetchMlPropertyPredictionsFromApi = async (): Promise<{
+  modelInfo: MlModelInfoResponse;
+  predictionsByPropertyId: Record<string, import('./mlRentModel').RentPredictionResult>;
+}> => {
+  const res = await fetch('/api/ml/property-predictions', { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load ML rental estimates.');
+  }
+  return data as {
+    modelInfo: MlModelInfoResponse;
+    predictionsByPropertyId: Record<string, import('./mlRentModel').RentPredictionResult>;
+  };
+};
+
+export const predictRentViaApi = async (
+  payload: import('./mlRentModel').RentPredictionInput
+): Promise<import('./mlRentModel').RentPredictionResult> => {
+  const res = await fetch('/api/predict-rent', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to calculate ML rental price estimate.');
+  }
+  return data.prediction as import('./mlRentModel').RentPredictionResult;
+};
+
+export interface CurrentMarketApiResponse extends CurrentMarketSummaryResponse {
+  filteredBenchmarks?: CurrentMarketBenchmarkRecord[];
+}
+
+export const fetchCurrentMarketFromApi = async (params?: {
+  locality?: string;
+  bhk?: string;
+}): Promise<CurrentMarketApiResponse> => {
+  const query = new URLSearchParams();
+  if (params?.locality) query.set('locality', params.locality);
+  if (params?.bhk) query.set('bhk', params.bhk);
+  const qs = query.toString();
+  const res = await fetch(`/api/current-market${qs ? `?${qs}` : ''}`, {
+    credentials: 'include',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load current Bengaluru rental market data.');
+  }
+  return data as CurrentMarketApiResponse;
+};
+
+export const refreshCurrentMarketViaApi = async (
+  authFetch: AuthFetchFn
+): Promise<CurrentMarketSummaryResponse> => {
+  const res = await authFetch('/api/admin/current-market/refresh', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to refresh current rental market benchmarks.');
+  }
+  return data as CurrentMarketSummaryResponse;
+};
+
 export const fetchManageablePropertiesFromApi = async (
   authFetch: AuthFetchFn
 ): Promise<Property[]> => {
@@ -244,6 +369,17 @@ export const verifyPropertyViaApi = async (
   return sanitizeAndNormalizeProperties([data.property])[0];
 };
 
+export interface GenuineStorageStatusInfo {
+  tableReady: boolean;
+  storageMode: 'supabase-postgres' | 'supabase-unavailable' | 'local-fallback';
+  totalCount: number;
+  pendingCount: number;
+  verifiedCount: number;
+  rejectedCount: number;
+  confirmedAvailableCount: number;
+  reason: string | null;
+}
+
 export interface DbStatusInfo {
   hasUrl: boolean;
   hasPublishableKey: boolean;
@@ -254,6 +390,7 @@ export interface DbStatusInfo {
   mode: 'supabase-postgres' | 'local-fallback';
   sessionStore: string;
   reason: string | null;
+  genuineProperties?: GenuineStorageStatusInfo;
 }
 
 export interface MigrationReportInfo {
@@ -291,6 +428,7 @@ export interface VerificationLogItem {
   id: string;
   propertyId: string;
   actorUserId: string | null;
+  actionType?: 'csv_import' | 'details_verification' | 'availability_update' | 'edit' | string;
   previousStatus: string | null;
   newStatus: string;
   previousApproval: string | null;
@@ -526,6 +664,263 @@ export const updateAdminUserRoleViaApi = async (
     throw new Error(data.error || 'Failed to update user verification or role.');
   }
   return data.user;
+};
+
+// --- Manual Genuine Property Collection & CSV Import Helpers ---
+
+export interface GenuineCsvRowPreviewItem {
+  rowNumber: number;
+  status: 'valid' | 'invalid' | 'duplicate';
+  errors: string[];
+  warnings?: string[];
+  duplicateInfo?: {
+    scope: 'existing_database' | 'csv_batch';
+    matchedPropertyId?: string;
+    matchedPropertyName?: string;
+    matchedRowNumber?: number;
+    reason: string;
+  };
+  rawPreview: {
+    propertyName: string;
+    category: string;
+    locality: string;
+    rent: string;
+    bhkOrRoomSharing: string;
+    source: string;
+    availabilityConfirmationDate: string;
+    latitude?: string;
+    longitude?: string;
+  };
+}
+
+export interface GenuineCsvPreviewResult {
+  totalRows: number;
+  validCount: number;
+  invalidCount: number;
+  duplicateCount: number;
+  missingHeaders: string[];
+  rows: GenuineCsvRowPreviewItem[];
+}
+
+export interface GenuineCsvFailedRowItem {
+  rowNumber: number;
+  propertyName: string;
+  reason: string;
+}
+
+export interface GenuineCsvImportResult {
+  batchId: string;
+  storageMode: 'supabase-postgres' | 'supabase-unavailable' | 'local-fallback';
+  preview: GenuineCsvPreviewResult;
+  importedProperties: Property[];
+  insertedCount: number;
+  importedCount: number;
+  skippedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  failedCount: number;
+  failedRows: GenuineCsvFailedRowItem[];
+  auditLogRecorded: boolean;
+  warnings: string[];
+}
+
+export interface UpdateGenuinePropertyClientPayload {
+  name?: string;
+  category?: 'Student PG' | 'Residential';
+  locality?: string;
+  address?: string;
+  nearestHub?: string;
+  rent?: number;
+  deposit?: number;
+  bhkOrRoomSharing?: string;
+  areaSqFt?: number;
+  furnishing?: 'Fully Furnished' | 'Semi-Furnished' | 'Unfurnished';
+  amenities?: string[];
+  contactConsent?: boolean;
+  contactInfo?: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  availabilityConfirmationDate?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  description?: string;
+  notes?: string;
+}
+
+export const downloadGenuineCsvTemplateViaApi = async (
+  authFetch: AuthFetchFn
+): Promise<void> => {
+  const res = await authFetch('/api/admin/genuine-properties/template');
+  if (!res.ok) {
+    let msg = 'Failed to download CSV template.';
+    try {
+      const errData = await res.json();
+      if (errData?.error) msg = errData.error;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  const csvText = await res.text();
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'genuine_bengaluru_properties_template.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+export const fetchManageableGenuinePropertiesFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<{ properties: Property[]; storageStatus: GenuineStorageStatusInfo }> => {
+  const res = await authFetch('/api/admin/genuine-properties');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load genuine imported properties.');
+  }
+  return {
+    properties: sanitizeAndNormalizeProperties(data.properties || []),
+    storageStatus: data.storageStatus as GenuineStorageStatusInfo,
+  };
+};
+
+export const previewGenuineCsvViaApi = async (
+  authFetch: AuthFetchFn,
+  csvText: string
+): Promise<GenuineCsvPreviewResult> => {
+  const res = await authFetch('/api/admin/genuine-properties/preview-csv', {
+    method: 'POST',
+    body: JSON.stringify({ csvText }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to validate CSV file.');
+  }
+  return data.preview as GenuineCsvPreviewResult;
+};
+
+export const importGenuineCsvViaApi = async (
+  authFetch: AuthFetchFn,
+  csvText: string
+): Promise<GenuineCsvImportResult> => {
+  const res = await authFetch('/api/admin/genuine-properties/import-csv', {
+    method: 'POST',
+    body: JSON.stringify({ csvText }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to import CSV property rows.');
+  }
+  const result = data.result as GenuineCsvImportResult;
+  return {
+    ...result,
+    importedProperties: sanitizeAndNormalizeProperties(result.importedProperties || []),
+  };
+};
+
+export const updateGenuinePropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string,
+  payload: UpdateGenuinePropertyClientPayload
+): Promise<Property> => {
+  const res = await authFetch(`/api/admin/genuine-properties/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update genuine property listing.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export const verifyGenuinePropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string,
+  decision: 'approve' | 'reject' | 'changes_requested' | 'pending',
+  notes = ''
+): Promise<Property> => {
+  const res = await authFetch(
+    `/api/admin/genuine-properties/${encodeURIComponent(id)}/verify`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ decision, notes }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to verify genuine property details.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export const updateGenuineAvailabilityViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string,
+  payload: {
+    isCurrentlyAvailable: boolean;
+    availabilityConfirmationDate?: string;
+    notes?: string;
+  }
+): Promise<Property> => {
+  const res = await authFetch(
+    `/api/admin/genuine-properties/${encodeURIComponent(id)}/availability`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update availability confirmation.');
+  }
+  return sanitizeAndNormalizeProperties([data.property])[0];
+};
+
+export const fetchGenuineVerificationLogsFromApi = async (
+  authFetch: AuthFetchFn,
+  id: string
+): Promise<VerificationLogItem[]> => {
+  const res = await authFetch(
+    `/api/admin/genuine-properties/${encodeURIComponent(id)}/logs`
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load genuine verification audit logs.');
+  }
+  return (data.logs || []) as VerificationLogItem[];
+};
+
+export const deleteGenuinePropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  id: string
+): Promise<void> => {
+  const res = await authFetch(
+    `/api/admin/genuine-properties/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to delete genuine listing.');
+  }
+};
+
+export const syncGenuinePropertiesToSupabaseViaApi = async (
+  authFetch: AuthFetchFn
+) => {
+  const res = await authFetch('/api/admin/genuine-properties/sync', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  return data as {
+    syncResult: { synced: boolean; upsertedCount: number; reason?: string };
+    storageStatus: GenuineStorageStatusInfo;
+  };
 };
 
 export const addProperty = (newPropData: Omit<Property, 'id' | 'createdAt'>): Property => {

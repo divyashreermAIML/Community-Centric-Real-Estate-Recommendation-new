@@ -7,7 +7,6 @@ import {
   PropertySourceCategory,
 } from '../types/property';
 import { PropertyCard } from '../components/common/PropertyCard';
-import { BENGALURU_LOCALITIES } from '../data/initialProperties';
 import {
   getDatasetCounts,
   SOURCE_CATEGORY_LABELS,
@@ -18,6 +17,7 @@ import {
   arePropertyAmenitiesUnknown,
   filterPropertiesForSearch,
   getAvailableAmenityOptions,
+  getAvailableLocalityOptions,
   normalizeAmenityName,
   PROPERTY_SUB_TYPES,
   PropertySubType,
@@ -121,6 +121,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   const availableAmenities = useMemo(
     () => getAvailableAmenityOptions(properties),
+    [properties]
+  );
+
+  const availableLocalities = useMemo(
+    () => getAvailableLocalityOptions(properties),
     [properties]
   );
 
@@ -442,7 +447,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               onChange={(e) => setSelectedLocality(e.target.value)}
               className="w-full text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
             >
-              {BENGALURU_LOCALITIES.map((loc) => (
+              {availableLocalities.map((loc) => (
                 <option key={loc} value={loc}>
                   {loc}
                 </option>

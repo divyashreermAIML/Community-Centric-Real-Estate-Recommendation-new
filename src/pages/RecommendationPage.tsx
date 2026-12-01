@@ -11,9 +11,20 @@ import {
   normalizeMcdaWeights,
   OVER_BUDGET_ALTERNATIVES_NOTICE,
 } from '../utils/recommendationEngine';
-import { saveStoredPreferences } from '../utils/storage';
-import { BENGALURU_LOCALITIES } from '../data/initialProperties';
-import { getAvailableAmenityOptions } from '../utils/amenities';
+import {
+  fetchCurrentMarketFromApi,
+  fetchMlPropertyPredictionsFromApi,
+  saveStoredPreferences,
+  type CurrentMarketApiResponse,
+  type MlModelInfoResponse,
+} from '../utils/storage';
+import type { RentPredictionResult } from '../utils/mlRentModel';
+import { InteractiveAiRentPredictor } from '../components/common/AiRentalPricePredictionCard';
+import { CurrentMarketPanel } from '../components/common/CurrentMarketPanel';
+import {
+  getAvailableAmenityOptions,
+  getAvailableLocalityOptions,
+} from '../utils/amenities';
 import {
   Sparkles,
   Calculator,
@@ -92,6 +103,38 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
   const [showAdvancedWeights, setShowAdvancedWeights] = useState(false);
   const [weights, setWeights] = useState(preferences.weights);
   const [expandedPropertyId, setExpandedPropertyId] = useState<string | null>(null);
+  const [mlPredictionsById, setMlPredictionsById] = useState<
+    Record<string, RentPredictionResult>
+  >({});
+  const [mlModelInfo, setMlModelInfo] = useState<MlModelInfoResponse | null>(null);
+  const [currentMarketSummary, setCurrentMarketSummary] =
+    useState<CurrentMarketApiResponse | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchMlPropertyPredictionsFromApi()
+      .then((res) => {
+        if (!active) return;
+        setMlModelInfo(res.modelInfo);
+        setMlPredictionsById(res.predictionsByPropertyId || {});
+      })
+      .catch(() => {
+        // Keep deterministic MCDA operational if ML endpoint is temporarily unavailable
+      });
+
+    fetchCurrentMarketFromApi()
+      .then((res) => {
+        if (!active) return;
+        setCurrentMarketSummary(res);
+      })
+      .catch(() => {
+        // Current market panel displays unavailable state gracefully
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [properties.length]);
 
   useEffect(() => {
     const safeMax = Math.max(1000, Number(preferences.maxBudget) || 60000);
@@ -246,8 +289,12 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
   );
 
   const evaluation = useMemo(
-    () => evaluateRecommendations(properties, activePrefs),
-    [properties, activePrefs]
+    () =>
+      evaluateRecommendations(properties, activePrefs, {
+        mlPredictionsById,
+        currentMarketBenchmarks: currentMarketSummary?.latestBenchmarks,
+      }),
+    [properties, activePrefs, mlPredictionsById, currentMarketSummary]
   );
 
   const displayedResults = evaluation.hasExactMatches
@@ -459,6 +506,59 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                   {result.communityStatusLabel}
                 </strong>
               </div>
+              {result.mlValuation && (
+                <div className="sm:col-span-2 pt-1 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-500">ML Rent Estimate: </span>
+                    <strong className="font-mono text-[#0F2744]">
+                      ₹{result.mlValuation.predictedRent.toLocaleString('en-IN')}/mo
+                    </strong>
+                    <span className="text-slate-500 ml-1 font-mono text-[10px]">
+                      (P10–P90: ₹{result.mlValuation.intervalLow.toLocaleString('en-IN')}–₹
+                      {result.mlValuation.intervalHigh.toLocaleString('en-IN')})
+                    </span>
+                  </div>
+                  <span
+                    className={`font-semibold text-[10px] px-1.5 py-0.5 rounded border ${
+                      result.mlValuation.domainApplicability === 'direct_residential'
+                        ? 'bg-[#0F2744]/5 text-[#0F2744] border-[#0F2744]/20'
+                        : 'bg-amber-50 text-amber-900 border-amber-200'
+                    }`}
+                  >
+                    {result.mlValuation.domainApplicability === 'direct_residential'
+                      ? `Hybrid Signal: ${result.mlValuation.hybridAdjustmentPoints >= 0 ? '+' : ''}${result.mlValuation.hybridAdjustmentPoints.toFixed(1)} pts`
+                      : 'Residential Baseline Only (0 hybrid pts)'}
+                  </span>
+                </div>
+              )}
+              {result.currentMarketComparison && (
+                <div className="sm:col-span-2 pt-1 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-500">
+                      Current Market ({result.currentMarketComparison.locality}{' '}
+                      {result.currentMarketComparison.bhkLabel}):{' '}
+                    </span>
+                    <strong className="font-mono text-[#144234]">
+                      ₹{result.currentMarketComparison.medianRentInr.toLocaleString('en-IN')}/mo
+                    </strong>
+                    <span className="text-slate-500 ml-1 font-mono text-[10px]">
+                      (P25–P75: ₹
+                      {result.currentMarketComparison.p25RentInr.toLocaleString('en-IN')}–₹
+                      {result.currentMarketComparison.p75RentInr.toLocaleString('en-IN')}, n=
+                      {result.currentMarketComparison.listingsCount},{' '}
+                      {result.currentMarketComparison.asOfDate})
+                    </span>
+                  </div>
+                  {result.currentMarketComparison.mlEstimateVsCurrentDiffPercent !== null && (
+                    <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-[#144234] border border-emerald-200">
+                      {result.currentMarketComparison.mlEstimateVsCurrentDiffPercent >= 0
+                        ? '+'
+                        : ''}
+                      {result.currentMarketComparison.mlEstimateVsCurrentDiffPercent}% vs 2022 ML
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Reasons for Ranking */}
@@ -583,6 +683,20 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                 </div>
               ))}
             </div>
+            {result.mlValuation && (
+              <div className="p-3 rounded-xl bg-[#0F2744]/5 border border-[#0F2744]/20 text-[11px] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[#0F2744]">
+                  <span>Hybrid ML + MCDA Signal ({result.mlValuation.modelName})</span>
+                  <span className="font-mono tabular-nums">
+                    MCDA Base: {(result.mcdaBaseScore ?? result.suitabilityScore).toFixed(1)} pts{' '}
+                    {result.mlValuation.hybridAdjustmentPoints >= 0 ? '+' : ''}
+                    {result.mlValuation.hybridAdjustmentPoints.toFixed(1)} ML pts ={' '}
+                    {result.suitabilityScore.toFixed(1)} pts
+                  </span>
+                </div>
+                <p className="text-slate-600">{result.mlValuation.explanation}</p>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -596,7 +710,7 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#144234] bg-white px-3 py-1 rounded-md border border-[#144234]/20 shadow-2xs">
             <Calculator className="w-3.5 h-3.5 text-[#144234]" />
-            <span>Deterministic MCDA Simple Additive Weighting (SAW)</span>
+            <span>Hybrid ML + Deterministic MCDA Engine</span>
           </div>
 
           <div className="text-[11px] text-slate-500 font-mono">
@@ -609,12 +723,12 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
         </div>
 
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-          Rule-Based Property Recommendation Engine
+          Hybrid ML + MCDA Property Recommendation Engine
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 max-w-3xl leading-relaxed">
           Provide your exact budget ceiling, BHK/furnishing preferences, mobility constraints, and
           community threshold. Strictly eligible listings are ranked 0–100 with transparent
-          provenance and factor audit trails.
+          Random Forest rental valuation benchmarks and factor audit trails.
         </p>
 
         <div className="pt-2 flex items-center gap-2 text-[11px] text-slate-600">
@@ -770,7 +884,7 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
               onChange={(e) => setTargetLocality(e.target.value)}
               className="w-full text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
             >
-              {BENGALURU_LOCALITIES.map((loc) => (
+              {getAvailableLocalityOptions(properties).map((loc) => (
                 <option key={loc} value={loc}>
                   {loc}
                 </option>
@@ -1099,6 +1213,15 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Dedicated Interactive AI Rental Price Prediction Section */}
+      <InteractiveAiRentPredictor modelInfo={mlModelInfo} defaultLocality={targetLocality} />
+
+      {/* Source-Verified Current Bengaluru Rental Market Benchmarks */}
+      <CurrentMarketPanel
+        initialSummary={currentMarketSummary}
+        defaultLocality={targetLocality}
+      />
     </div>
   );
 };

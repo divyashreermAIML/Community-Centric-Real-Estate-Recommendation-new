@@ -29,7 +29,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { BENGALURU_LOCALITIES } from '../data/initialProperties';
+import { getAvailableLocalityOptions } from '../utils/amenities';
 import type { UserPersona, UserProfile, UserRole } from '../types/auth';
 import type {
   Property,
@@ -728,7 +728,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 onChange={(e) => setPreferredLocality(e.target.value)}
                 className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
               >
-                {BENGALURU_LOCALITIES.map((loc) => (
+                {getAvailableLocalityOptions(properties).map((loc) => (
                   <option key={loc} value={loc}>
                     {loc}
                   </option>
