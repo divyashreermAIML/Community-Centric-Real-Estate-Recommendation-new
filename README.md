@@ -1,339 +1,686 @@
+# CivicRealms BLR
+### Community-Centric Real Estate Recommendation and Property Decision Support System
 
-# Community-Centric Real Estate Recommendation and Decision Support System
+**CivicRealms BLR** is a Bengaluru-first real-estate marketplace and decision-support platform that combines Multi-Criteria Decision Analysis (MCDA), explainable rental price estimation, locality financial intelligence, interactive property discovery, and transparent data provenance across Buy, Rent, and Investment workflows.
 
-A web-based academic project that helps users discover, compare, and evaluate residential and commercial properties using personalized preferences, explainable recommendations, and historical rental insights.
+The platform is designed to help property seekers make informed decisions by evaluating affordability, location, amenities, transportation, and community-related factors. It also provides property providers and administrators with structured listing management and moderation workflows.
+
+**GitHub Repository:** [Community-Centric Real-Estate Recommendation](https://github.com/divyashreermAIML/Community-Centric-Real-Estate-Recommendation)
 
 ---
 
-## 1. Project Overview
+## 1. Project Overview and Problem Statement
 
-The Community-Centric Real Estate Recommendation and Decision Support System is designed to simplify the property-selection process.
+Finding a suitable property in Bengaluru can be challenging because property information is distributed across different platforms, rental estimates may lack transparency, and users often have limited information about neighbourhood livability and transportation accessibility.
 
-Traditional property searches often focus mainly on rent and location. However, selecting a suitable property also requires considering budget, property configuration, furnishing, amenities, transport availability, and community-related information.
+Traditional property-search systems primarily focus on basic filters such as rent, location, and number of bedrooms. They may not explain why a particular property is suitable for a user's requirements or clearly distinguish verified information from sample and historical records.
 
-This project integrates property search, multi-criteria recommendation, rental price estimation, comparison, and analytics into a single platform.
+CivicRealms BLR addresses these challenges through an integrated property discovery and decision-support platform.
 
-The system aims to support informed property decisions through transparent and explainable recommendations.
+The system combines:
 
-## 2. Problem Statement
+- Unified Buy, Rent, and Investment discovery across seven Bengaluru property categories.
+- Explainable Multi-Criteria Decision Analysis (MCDA) ranking.
+- Constraint-based property filtering and recommendation generation.
+- Rental price estimation using a trained Random Forest Regression model.
+- Locality-level financial calculators and investment insights.
+- Role-based workflows for property seekers, providers, and administrators.
+- Transparent disclosure of verified, original-source, illustrative, historical, and unavailable data.
 
-Finding a suitable property can be challenging because users need to evaluate multiple factors simultaneously.
+---
 
-Existing property-search approaches may provide large numbers of listings without sufficiently explaining why a particular property is suitable for an individual user.
+## 2. Project Objectives
 
-Users may also face difficulties comparing properties, understanding rental trends, and identifying relevant information about different localities.
+The major objectives are:
 
-This project addresses these challenges by providing an integrated decision-support platform that considers multiple property attributes and user preferences.
+1. Develop a community-centric real-estate decision-support platform.
+2. Provide property search based on user preferences and requirements.
+3. Generate explainable property recommendations using multiple decision criteria.
+4. Support side-by-side comparison of properties.
+5. Incorporate machine learning for historical rental price estimation.
+6. Provide locality-related financial and transportation insights.
+7. Implement role-based property submission, administration, and moderation.
+8. Maintain transparency regarding property data sources and limitations.
 
-## 3. Objectives
+---
 
-- Develop a user-friendly real-estate decision-support application.
-- Support residential, student PG, and commercial property categories.
-- Enable property search using multiple filters.
-- Provide personalized and explainable property recommendations.
-- Estimate rental prices using Machine Learning.
-- Allow users to compare properties.
-- Provide map-based property exploration.
-- Present historical Bengaluru rental insights.
-- Maintain transparency regarding property data and verification status.
+## 3. Core Features and Implemented Modules
 
-## 4. Key Features
+### 3.1 Marketplace Coverage
 
-### Property Search and Filtering
-- Search properties by locality and category.
-- Filter by budget, configuration, furnishing, and amenities.
-- Support different requirements for residential, PG, and commercial properties.
+The platform supports seven property categories.
 
-### Personalized Recommendations
-- Recommend properties based on user preferences.
-- Use Multi-Criteria Decision Analysis (MCDA).
-- Provide explainable suitability scores.
-- Rank properties according to relevant criteria.
+**Residential**
+- Residential Apartments
+- Independent Houses and Villas
+- PG and Co-Living
 
-### Rental Price Estimation
-- Use a Random Forest regression model.
-- Estimate rental prices using property-related features.
-- Present predictions as estimates rather than guaranteed prices.
+**Commercial and Land**
+- Commercial Office Spaces
+- Shops and Retail Spaces
+- Plots and Land
+- Industrial Properties
 
-### Property Comparison
-- Compare multiple properties.
-- Review important attributes side by side.
-- Support more informed decision-making.
+The application supports Rent/Lease and Buy/For Sale workflows with transaction-aware budgets and property information.
 
-### Map-Based Exploration
-- Explore properties geographically.
-- Display available location information.
-- Avoid presenting unverified coordinates or distances as factual.
+### 3.2 Seeker Discovery and Decision Tools
 
-### Historical Market Analytics
-- Analyze historical Bengaluru rental data.
-- Display aggregate rental insights.
-- Help users understand historical price patterns.
+**Seeker Onboarding Wizard**
 
-### User and Administrative Features
-- User profiles and authentication.
-- Enquiry-related functionality.
-- Role-based access control.
-- Genuine property import and verification workflow.
-- Administrative moderation of property records.
+Collects buyer, renter, and investor preferences, including:
+- Target localities
+- Budget range
+- BHK preferences
+- Furnishing preferences
+- Commute priorities
+- Property requirements
 
-## 5. Property Categories
+**Hybrid Property Search (`/search`)**
 
-The application supports the following categories:
+Provides multi-filter property discovery using:
+- Transaction type
+- Marketplace segment
+- Property subtype
+- Locality
+- BHK configuration
+- Furnishing
+- Budget range
+- Area in square feet
+- Metro connectivity
+- Data provenance
+- Amenities with Match All and Match Any options
 
-### Residential
-- Apartments
-- Houses and villas
-- BHK-based property search
+Additional capabilities include sorting and pagination.
 
-### Student PG
-- Student accommodation
-- Room-sharing preferences
-- Furnishing and amenity-based search
+**Explainable Recommendations (`/recommend`)**
 
-### Commercial
-- Offices
-- Coworking spaces
-- Shops and other commercial spaces
+The recommendation engine combines constraint-based eligibility filtering with a transparent five-factor MCDA ranking approach.
 
-## 6. Recommendation Methodology
+The standard scoring weights are:
 
-The recommendation system uses Multi-Criteria Decision Analysis (MCDA).
+| Criterion | Weight |
+|---|---:|
+| Budget | 30% |
+| Location | 25% |
+| Amenities | 20% |
+| Transport | 15% |
+| Community | 10% |
 
-Instead of ranking properties based only on rental price, the system considers multiple criteria according to user preferences.
+Additional functionality:
+- Strict locality and category filtering before MCDA ranking.
+- Strict maximum-budget validation.
+- Normalized locality matching.
+- Separate Exact Matching Recommendations and Relaxed Alternatives sections.
+- Explanations identifying which constraints are relaxed for alternatives.
+- Expandable per-criterion score breakdowns.
+- Unknown-data handling without automatically treating missing information as zero.
+- Bounded ML fairness adjustment of up to ±2.5 points.
 
-The recommendation process includes:
+The recommendation interface is designed to distinguish properties satisfying all enabled constraints from alternatives that relax one or more constraints.
 
-1. Collect user preferences.
-2. Apply relevant property filters.
-3. Evaluate available property attributes.
-4. Calculate suitability using multiple criteria.
-5. Rank eligible properties.
-6. Present recommendations with explanations.
+**Important:** The latest recommendation changes have been implemented in the development project, but final verification on the published application remains pending.
 
-The system is designed to handle unavailable or unverified information carefully. Missing information is not treated as confirmed positive or negative evidence.
+**Interactive Map (`/map`)**
 
-## 7. Machine Learning – Rent Prediction
+- OpenStreetMap and Leaflet-based property map.
+- Locality and category filters.
+- Property inspection drawer.
+- Approximate coordinate provenance disclosure.
+- Three-corridor comparison.
 
-The project includes a Random Forest regression model for rental price estimation.
+**Property Intelligence (`/intelligence`)**
 
-### Model Configuration
+Provides:
+- EMI and total acquisition cost calculator.
+- Karnataka stamp duty and registration estimates.
+- Five-year investor ROI projection.
+- Rental yield analysis.
+- Comparable property information.
+- Historical ML rental estimation.
+
+**Property Comparison (`/compare`) and 360° Tours (`/tours`)**
+
+- Side-by-side comparison of up to four properties.
+- Financial, transportation, and livability criteria.
+- Interactive drag-to-pan 360° demonstration tours.
+- Stereo split-screen VR preview.
+- Media provenance disclosures.
+
+**Watchlist, Enquiries and Reporting**
+
+- Property watchlist functionality.
+- Portal enquiry submission.
+- Provider contact disclosures.
+- Reporting of property data discrepancies for moderation.
+
+### 3.3 Property Provider and Administrator Workflows
+
+**Property Provider**
+
+Providers can:
+- Create property listings.
+- Edit and delete their own listings.
+- View incoming enquiries.
+- Manage enquiry statuses: Open, Responded, and Closed.
+- Select an account classification.
+
+Supported provider classifications include:
+- Individual Owner
+- Landlord
+- Real-Estate Agent / Broker
+- Builder / Developer
+- PG and Co-Living Operator
+
+New owner submissions default to Pending Audit and unpublished status.
+
+**Platform Administrator**
+
+Administrative functionality includes:
+
+- Listing review and moderation.
+- Approval and rejection with reasons.
+- Requesting listing changes.
+- Publishing and unpublishing properties.
+- Restoring sample entries.
+- Verification audit history.
+- Genuine CSV import pipeline.
+- Duplicate detection and validation.
+- Platform analytics.
+- Feedback and reports.
+- User directory.
+- Database migration console.
+
+The audit trail records property lifecycle events such as submission, approval, rejection, changes requested, publication, and unpublication.
+
+---
+
+## 4. Property Recommendation Methodology
+
+CivicRealms BLR uses a two-stage recommendation process.
+
+### Stage 1: Eligibility Filtering
+
+User preferences are applied to determine which properties qualify for exact matching.
+
+Constraints may include:
+- Selected locality
+- Property category
+- Maximum budget
+- Transaction type
+- Other enabled property requirements
+
+Strict constraints are applied before ranking.
+
+### Stage 2: MCDA Ranking
+
+Eligible properties are ranked using five normalized criteria:
+
+1. Budget suitability
+2. Location suitability
+3. Amenity availability
+4. Transportation accessibility
+5. Community-related score
+
+The system uses Simple Additive Weighting (SAW) to calculate a suitability score.
+
+When information is unknown, the engine handles unavailable factors transparently rather than automatically penalizing them as zero.
+
+### Explainability
+
+Users can inspect:
+- Overall suitability score.
+- Individual criterion contributions.
+- Matched amenities.
+- Budget differences.
+- Transportation information.
+- Community-related information.
+- ML rental benchmark where applicable.
+
+### Exact Matches and Relaxed Alternatives
+
+The recommendation interface separates:
+
+**Exact Matching Recommendations:** Properties satisfying all enabled strict constraints.
+
+**Relaxed Alternatives:** Properties that may not satisfy every selected constraint but are displayed separately with explanations of the relaxed conditions.
+
+When no exact matches exist, the system should display an appropriate empty state rather than mixing unsuitable properties into exact matches.
+
+---
+
+## 5. System Architecture and Technology Stack
+
+The application follows a modular frontend, backend, database, and machine-learning architecture.
+
+### Technology Stack
+
+| Component | Technology |
+|---|---|
+| Development Environment | Google AI Studio Build |
+| Frontend | React 19 |
+| Programming Language | TypeScript |
+| Build Tool | Vite 8 |
+| Styling | Tailwind CSS v4 |
+| Icons | Lucide React |
+| Backend Runtime | Node.js v22 |
+| Backend Framework | Express 4 |
+| Session Management | express-session |
+| Database | Supabase PostgreSQL |
+| Database Access | Supabase REST and PostgreSQL Pool |
+| Authentication | Application authentication and session management |
+| Machine Learning | Python, Scikit-learn |
+| ML Inference | TypeScript Random Forest inference |
+| Recommendation | Rule-based filtering and MCDA |
+| Mapping | OpenStreetMap and Leaflet |
+| Charts | Chart.js |
+| Version Control | Git and GitHub |
+
+### Architecture Layers
+
+**Frontend Layer**
+- User interface
+- Search and discovery
+- Recommendations
+- Comparison
+- Map
+- Analytics
+- User dashboards
+
+**Backend Layer**
+- Authentication
+- Property management
+- Recommendation APIs
+- MCDA ranking
+- Rental price prediction
+- Administrative moderation
+
+**Database Layer**
+- User information
+- Property information
+- Verification records
+- Enquiries
+- Market-related information
+- User preferences and saved properties
+
+**Machine Learning Layer**
+- Historical rental dataset
+- Trained Random Forest model
+- Rental price inference
+- Prediction evaluation
+
+---
+
+## 6. Database Schema and Migrations
+
+SQL migrations are maintained under `supabase/migrations/`.
+
+The existing migration files include:
+
+| Migration | Purpose |
+|---|---|
+| `001_phase2_schema.sql` | Core relational schema, users, owner profiles, properties, images, verification logs, enquiries, feedback, sessions, indexes, triggers, and RLS policies |
+| `002_current_rental_market.sql` | Current rental market snapshot table and RLS policies |
+| `003_genuine_properties.sql` | Genuine CSV import tables, verification logs, policies, and triggers |
+| `004_verification_log_publication_fields.sql` | Adds publication transition fields to verification logs |
+| `005_user_preferences_and_metrics.sql` | Adds user preferences, saved properties, and property view metrics |
+
+### Preference Persistence
+
+The latest application implementation introduces authenticated recommendation preference endpoints:
+
+`/api/auth/recommendation-preferences`
+
+The intended behaviour is:
+- Save recommendation preferences for signed-in users.
+- Restore saved preferences after refreshing the application.
+- Isolate preferences between different accounts.
+- Provide explicit success or failure feedback.
+- Keep guest browser storage separate from authenticated user preferences.
+
+**Live database dependency:** Migration `005_user_preferences_and_metrics.sql` has not yet been confirmed as applied in the live Supabase project. Therefore, authenticated preference persistence remains dependent on this migration and its successful verification.
+
+Do not assume that preference persistence is fully operational in the published application until the database dependency is resolved and tested.
+
+---
+
+## 7. Machine Learning Approach
+
+### Rental Price Prediction
+
+The platform uses a Random Forest Regression model for historical rental price estimation.
+
+The model was trained using historical Bengaluru residential rental records.
+
+### Dataset Information
 
 | Parameter | Value |
 |---|---|
-| Algorithm | Random Forest Regression |
-| Number of Trees | 120 |
-| Training Samples | 700 |
-| Testing Samples | 179 |
-| Dataset | Historical Bengaluru rental records |
+| Dataset | Historical Bengaluru rental dataset |
+| Total cleaned records | 879 |
+| Training records | 700 |
+| Testing records | 179 |
+| Split | 80:20 |
+| Random seed | 42 |
+| Model | Random Forest Regressor |
+| Number of trees | 120 |
+| Data period | April–July 2022 |
 
-### Evaluation Results
+### Model Evaluation Results
 
-| Metric | Result |
+| Evaluation Metric | Result |
 |---|---:|
-| Mean Absolute Error (MAE) | ₹5,682 |
-| Root Mean Square Error (RMSE) | ₹12,396 |
+| MAE | ₹5,682 |
+| Median Absolute Error | ₹2,300 |
+| RMSE | ₹12,396 |
 | R² Score | 0.8118 |
+| Log R² | 0.845 |
 
-The R² score indicates the model's fit to the evaluation data. It should not be interpreted as prediction accuracy.
+### Metric Interpretation
 
-Rental estimates are intended for academic decision support and may differ from actual current rental prices.
+**Mean Absolute Error (MAE):** Measures the average absolute difference between actual and predicted rental prices.
 
-## 8. Dataset
+**Median Absolute Error:** Represents the median absolute prediction error.
 
-The project uses historical Bengaluru rental data containing 879 records from April–July 2022.
+**Root Mean Squared Error (RMSE):** Measures prediction error while giving larger errors greater importance.
 
-The dataset is used for:
+**R² Score:** Measures how well the model explains variation in the target variable.
 
-- Historical rental analysis
-- Data preprocessing
-- Feature analysis
-- Rental price model training and evaluation
+### Important ML Limitations
 
-### Data Transparency
-
-Historical records are used only for academic analysis.
-
-They do not represent current property availability or current market prices.
-
-Historical rental records are kept separate from public property search, recommendations, comparisons, maps, and enquiries.
-
-Available property listings may include academic sample or illustrative demonstration data unless explicitly verified.
-
-The project does not fabricate community livability scores, GPS coordinates, amenities, security deposits, or property photographs when these are unavailable from the source data.
-
-## 9. Technology Stack
-
-### Frontend
-- React
-- Vite
-- TypeScript
-
-### Backend
-- Node.js
-- Express
-
-### Database
-- Supabase PostgreSQL
-
-### Machine Learning
-- Python
-- Scikit-learn
-- Random Forest Regression
-
-### Mapping
-- Leaflet
-- OpenStreetMap
-
-## 10. System Architecture
-
-The application follows a client-server architecture.
-
-```text
-User
- |
- v
-React + Vite + TypeScript Frontend
- |
- v
-Node.js + Express Backend
- |
- +--------------------------+
- |                          |
- v                          v
-Supabase PostgreSQL     ML Prediction Module
- |                          |
- v                          v
-Property Data          Random Forest Model
- |
- v
-MCDA Recommendation Engine
- |
- v
-Ranked Properties, Comparison and Analytics
-```
-
-## 11. Testing and Verification
-
-The application has undergone end-to-end verification.
-
-| Test Category | Result |
-|---|---|
-| User Flows | 10 verified |
-| Search Tests | 17/17 passed |
-| MCDA Tests | 10/10 passed |
-| TypeScript Checks | Passed |
-| Production Build | Passed |
-
-Additional testing includes:
-
-- Property search and filtering
-- Recommendation ranking
-- Rental price prediction
-- API response validation
-- Authentication and access control
-- Genuine property import validation
-- Administrative approval workflow
-
-These results represent the reported project verification status.
-
-## 12. Genuine Property Verification
-
-The project includes a workflow for importing and verifying genuine property records.
-
-The workflow supports:
-
-- CSV-based property import
-- Data validation
-- Duplicate detection
-- Import preview
-- Administrative review
-- Approval or rejection
-- Publication of approved listings
-
-Genuine property records are intended to be published only after the required verification and approval process.
-
-The genuine property inventory is currently empty. The import and verification workflow is implemented for future use.
-
-## 13. Societal Contribution
-
-The project aims to support different groups of users.
-
-### Students
-Helps students explore PG accommodation according to budget, locality, and amenities.
-
-### Families
-Supports the search for residential properties based on household requirements.
-
-### Working Professionals
-Helps compare properties based on budget, location, furnishing, and available facilities.
-
-### Small Businesses
-Supports the exploration of commercial spaces according to business requirements.
-
-The project promotes informed property selection through organized information and explainable recommendations.
-
-## 14. Sustainability
-
-The project encourages responsible and transparent property information management.
-
-Its sustainability-related objectives include:
-
-- Reducing unnecessary manual property comparison.
-- Supporting informed locality and property selection.
-- Encouraging verified property information.
-- Maintaining data transparency.
-- Avoiding unsupported claims about property facilities or community conditions.
-
-## 15. Limitations
-
-- Historical rental data represents April–July 2022.
-- Historical records do not indicate current market availability.
-- Sample and illustrative properties are not verified live listings.
-- Genuine property inventory is currently empty.
-- Rental predictions are estimates and may differ from actual market prices.
-- Recommendations depend on the availability and reliability of property information.
-- Community-related information may be limited when reliable data is unavailable.
-
-## 16. Future Scope
-
-The project can be extended through:
-
-- Integration of verified live property listings.
-- Expansion to additional cities and localities.
-- Development of a mobile application.
-- Improved rental prediction models.
-- More advanced recommendation techniques.
-- Community feedback and property verification.
-- Additional locality and transport insights.
-- Improved user experience and accessibility.
-
-## 17. Academic Purpose
-
-This project is developed as an academic decision-support prototype.
-
-It demonstrates the application of web technologies, database management, data analysis, Machine Learning, and multi-criteria recommendation techniques to a real-world property-selection problem.
-
-The system is intended to support research, learning, and informed decision-making rather than replace professional property verification or financial advice.
-
-## 18. Project Repository
-
-GitHub Repository:
-
-https://github.com/divyashreermAIML/Community-Centric-Real-Estate-Recommendation
-
-## 19. Conclusion
-
-The Community-Centric Real Estate Recommendation and Decision Support System provides an integrated platform for searching, comparing, and evaluating properties.
-
-By combining explainable MCDA recommendations, rental price estimation, historical market analysis, and property comparison, the project aims to make property selection more convenient and transparent.
-
-The application demonstrates how data-driven techniques can support user-centric real-estate decisions while maintaining responsible data practices.
+- The model is trained on historical 2022 records.
+- Predictions are historical analytical estimates, not current market quotations.
+- The model does not guarantee actual property rental prices.
+- Commercial, industrial, PG, and plot listings require explicit non-residential reference disclosures.
+- Model predictions should not be interpreted as verified live valuations.
 
 ---
 
-**Developed as a Community Project – Mini Project Review 3**
+## 8. Data Provenance and Transparency
 
-Department of Artificial Intelligence and Machine Learning  
-CMR Institute of Technology, Bengaluru  
-Academic Year 2026–2027
+The platform distinguishes five data provenance states.
+
+### 1. Verified
+
+Admin-approved owner, agent, or partner submissions.
+
+### 2. Original Source
+
+Unaltered fields from original CSV or source datasets.
+
+### 3. Illustrative Demo
+
+Demonstration records and illustrative enrichments such as:
+- Property images
+- Community scores
+- Deposits
+- Tours
+- Some amenities and location information
+
+These records must remain clearly labelled as sample or demonstration data.
+
+### 4. Historical
+
+The 879 historical rental records from April–July 2022.
+
+These are isolated under Historical Insights and are not represented as current listings.
+
+### 5. Unavailable
+
+Missing information is not presented as verified.
+
+Unavailable fields must not receive fabricated:
+- Property photographs
+- GPS coordinates
+- Contact details
+- Verification claims
+- Scores presented as measured facts
+
+Data provenance is an important part of the platform's transparency design.
+
+---
+
+## 9. Security Architecture
+
+The application includes security mechanisms such as:
+
+- Password hashing using Node.js crypto.scrypt with random per-user salts.
+- Timing-safe password verification.
+- Server-side validation of administrator invitation codes.
+- Secure session cookie configuration.
+- Session regeneration during authentication-related changes.
+- Server-side session verification.
+- Origin and Referer validation on mutating API routes.
+- URL sanitization for images and virtual tour media.
+- Rate limiting for login, registration, and enquiry endpoints.
+- PostgreSQL Row-Level Security policies.
+
+Sensitive environment variables and credentials must never be committed to a public GitHub repository.
+
+---
+
+## 10. Testing and Verification
+
+The project includes manual functional testing and automated testing.
+
+### Manual Testing Areas
+
+| Module | Testing Area |
+|---|---|
+| Website | Loading and navigation |
+| Search | Property search and filters |
+| Comparison | Add, compare, and remove properties |
+| Recommendations | Recommendation generation and filtering |
+| Budget | Strict maximum-budget validation |
+| Provider | Property listing submission |
+| Admin | Listing approval and publication |
+| Seeker | Visibility of approved listings |
+
+### Automated Testing
+
+Existing automated test suites cover:
+
+- Security
+- Profile and sessions
+- Bengaluru data
+- MCDA
+- Search
+- Role access
+- Machine learning
+- Current market
+- Genuine property import
+- Startup upgrade
+- Demo enrichment
+- Provider contact
+- Admin moderation
+- Finalisation
+
+Previously reported verification results included:
+
+- TypeScript checking: Passed.
+- Vite production build: Passed.
+- Existing automated test suites: Passed in the reported development verification.
+
+The latest recommendation changes were also reported as passing TypeScript checks, production compilation, and automated tests, but a subsequent execution reported one error. Therefore, the latest complete verification status remains pending.
+
+Live Supabase RLS verification requires the relevant environment configuration.
+
+**Testing note:** Automated development tests and manual tests on the published website are separate. Passing one does not automatically establish that every production workflow is working.
+
+---
+
+## 11. Local Setup and Execution
+
+### Prerequisites
+
+- Node.js v22
+- npm
+- Supabase project and required configuration
+
+### Installation
+
+```bash
+npm install
+```
+
+### Environment Configuration
+
+Create a `.env` file using `.env.example` as a reference.
+
+Configure the required environment variables:
+
+```env
+SUPABASE_URL=
+SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_SECRET_KEY=
+SESSION_SECRET=
+ADMIN_INVITE_CODE=
+DATABASE_URL=
+PORT=3000
+```
+
+Never publish actual credentials or secret values.
+
+### Development Server
+
+```bash
+npm run dev
+```
+
+### Production Build
+
+```bash
+npm run build
+```
+
+### Production Start
+
+```bash
+npm start
+```
+
+The production server uses Node.js v22 and the application's configured runtime.
+
+### Database Setup
+
+Apply the required SQL migrations in the correct order after reviewing the SQL and configuring the live Supabase project.
+
+Do not assume that every migration has already been applied in every environment.
+
+---
+
+## 12. End-to-End Demonstration Flow
+
+The following sequence can be used to demonstrate the application.
+
+### Step 1: Home and Search
+
+- Open the homepage.
+- Switch between Buy and Rent.
+- Explore the seven property categories.
+- Apply locality and budget filters.
+- Inspect property provenance labels.
+
+### Step 2: Property Details
+
+- Open a sample property.
+- Review property details and amenities.
+- Explore the illustrative livability information.
+- Inspect deposit and financial calculators.
+- Explore the demonstration tour.
+- Review provider-contact disclosures.
+
+### Step 3: Recommendations and Comparison
+
+- Open the Recommendations page.
+- Select a seeker persona.
+- Configure locality, category, and budget.
+- Generate recommendations.
+- Inspect suitability scores and explanations.
+- View exact matches separately from relaxed alternatives.
+- Compare selected properties.
+
+### Step 4: Property Intelligence and Map
+
+- Explore EMI calculations.
+- Review stamp duty and registration estimates.
+- Inspect investor ROI projections.
+- Explore property map pins and locality information.
+
+### Step 5: Historical Insights
+
+- Open Historical Insights.
+- Explore the 879 historical Bengaluru rental records.
+- Review the historical-data disclosure.
+
+### Step 6: Provider and Administrator Workflow
+
+- Sign in as a property provider.
+- Submit a new property listing.
+- Verify that it starts as Pending Audit and unpublished.
+- Sign in as an administrator.
+- Review the pending listing.
+- Approve or reject the listing.
+- Inspect the audit history.
+- Confirm the visibility of approved and published listings.
+
+---
+
+## 13. Limitations
+
+CivicRealms BLR is an academic project prototype and has the following limitations:
+
+1. The application does not represent a complete live real-estate marketplace.
+2. Sample and demonstration property records are not guaranteed to be genuine available properties.
+3. Historical rental records do not represent current market prices.
+4. Some property images, community scores, deposits, amenities, and location details are illustrative.
+5. Approximate GPS coordinates should not be interpreted as exact property locations.
+6. Direct owner contact and live property availability are not guaranteed.
+7. Preference persistence for authenticated users depends on the pending live database migration and verification.
+8. The rental prediction model requires updated data and further validation for present-day market conditions.
+
+---
+
+## 14. Future Enhancements
+
+Possible future improvements include:
+
+- Integration with verified and regularly updated property datasets.
+- Improved real-time property availability.
+- Enhanced locality and transportation datasets.
+- Expanded rental price training data.
+- Improved recommendation personalization.
+- Enhanced mobile accessibility.
+- Additional neighbourhood and community intelligence.
+- Production-ready enquiry and communication integration.
+- Complete cloud database persistence and deployment validation.
+
+---
+
+## 15. Project Outcome
+
+CivicRealms BLR demonstrates the integration of web technologies, database management, rule-based filtering, Multi-Criteria Decision Analysis, and machine learning for real-estate decision support.
+
+By combining affordability, locality, amenities, transportation, and community-related factors, the platform aims to make property evaluation more transparent and structured.
+
+The project provides an academic prototype of how explainable AI and data-driven techniques can support property discovery and informed decision-making.
+
+---
+
+## 16. Project Information
+
+| Detail | Information |
+|---|---|
+| Project Name | CivicRealms BLR |
+| Project Title | Community-Centric Real Estate Recommendation and Property Decision Support System |
+| Domain | Artificial Intelligence and Machine Learning |
+| Development Platform | Google AI Studio Build |
+| Frontend | React and TypeScript |
+| Backend | Node.js and Express |
+| Database | Supabase PostgreSQL |
+| ML Algorithm | Random Forest Regression |
+| Recommendation Method | Rule-Based Filtering and MCDA |
+| Version Control | Git and GitHub |
+
+---
+
+*Academic project prototype. All property availability, pricing, contact, and location information should be independently verified before real-world property decisions.*
