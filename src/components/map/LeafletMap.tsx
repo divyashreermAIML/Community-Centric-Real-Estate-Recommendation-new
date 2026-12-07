@@ -11,6 +11,8 @@ import {
   getPropertySourceInfo,
   isApprovedPublicProperty,
 } from '../../utils/propertySource';
+import { getPropertyDemoEnrichment } from '../../utils/demoEnrichment';
+import { getDisplayPriceInfo } from '../../utils/marketplaceHelpers';
 
 interface LeafletMapProps {
   properties: Property[];
@@ -111,9 +113,11 @@ export function buildSafePopupElement(
   imageWrapper.style.marginBottom = '8px';
   imageWrapper.style.background = '#e2e8f0';
 
-  const safeImgUrl = sanitizePopupImageUrl(property.imageUrl, property.category);
+  const enrichment = getPropertyDemoEnrichment(property);
+  const priceInfo = getDisplayPriceInfo(property);
+  const safeImgUrl = sanitizePopupImageUrl(enrichment.image.imageUrl || property.imageUrl, property.category);
   const categoryFallback = sanitizePopupImageUrl(
-    CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE,
+    enrichment.image.fallbackUrl || CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE,
     property.category
   );
   const defaultFallback = sanitizePopupImageUrl(DEFAULT_FALLBACK_IMAGE, property.category);
@@ -141,6 +145,13 @@ export function buildSafePopupElement(
 
   imageWrapper.appendChild(img);
 
+  const imgCaptionEl = document.createElement('div');
+  imgCaptionEl.style.fontSize = '9.5px';
+  imgCaptionEl.style.color = enrichment.image.isIllustrative ? '#0f2744' : '#475569';
+  imgCaptionEl.style.marginBottom = '6px';
+  imgCaptionEl.style.lineHeight = '1.25';
+  imgCaptionEl.textContent = enrichment.image.label;
+
   const sourceInfo = getPropertySourceInfo(property);
   const configLabel = getGenuineConfigurationLabel(property);
 
@@ -163,45 +174,56 @@ export function buildSafePopupElement(
   metricsRow.style.display = 'flex';
   metricsRow.style.justifyContent = 'space-between';
   metricsRow.style.alignItems = 'baseline';
-  metricsRow.style.marginBottom = '8px';
+  metricsRow.style.marginBottom = '6px';
 
   const rentEl = document.createElement('span');
   rentEl.style.fontSize = '14px';
   rentEl.style.fontWeight = '700';
   rentEl.style.color = '#144234';
   rentEl.style.fontFamily = 'monospace';
-  rentEl.appendChild(
-    document.createTextNode(`₹${Number(property.rent || 0).toLocaleString('en-IN')}`)
-  );
+  rentEl.appendChild(document.createTextNode(priceInfo.formattedPrimary));
 
   const rentUnitEl = document.createElement('span');
   rentUnitEl.style.fontSize = '11px';
   rentUnitEl.style.fontWeight = 'normal';
   rentUnitEl.style.color = '#64748b';
-  rentUnitEl.style.marginLeft = '1px';
-  rentUnitEl.textContent = '/mo';
+  rentUnitEl.style.marginLeft = '2px';
+  rentUnitEl.textContent = priceInfo.transactionType === 'Rent' ? '/mo' : '';
   rentEl.appendChild(rentUnitEl);
 
   const scoreEl = document.createElement('span');
   scoreEl.style.fontSize = '11px';
-  scoreEl.style.color = sourceInfo.communityDataUnknown ? '#92400e' : '#475569';
+  scoreEl.style.color = sourceInfo.communityDataUnknown || !enrichment.community.available ? '#92400e' : '#475569';
   scoreEl.style.fontWeight = '600';
-  scoreEl.textContent = sourceInfo.communityDataUnknown
-    ? 'Community: Unknown'
-    : `Score: ${property.communityScore}/100`;
+  scoreEl.textContent =
+    sourceInfo.communityDataUnknown || !enrichment.community.available
+      ? 'Community: Unknown'
+      : `Score: ${enrichment.community.scoreOutOfTen?.toFixed(1)}/10`;
 
   metricsRow.append(rentEl, scoreEl);
+
+  const depositEl = document.createElement('div');
+  depositEl.style.fontSize = '10.5px';
+  depositEl.style.color = '#334155';
+  depositEl.style.marginBottom = '4px';
+  depositEl.textContent = `Deposit: ${enrichment.deposit.displayValue} (${enrichment.deposit.label})`;
 
   const distanceEl = document.createElement('div');
   distanceEl.style.fontSize = '11px';
   distanceEl.style.color = Number.isFinite(property.distance) && property.distance >= 0 ? '#64748b' : '#92400e';
-  distanceEl.style.marginBottom = '8px';
+  distanceEl.style.marginBottom = '4px';
   distanceEl.textContent =
     Number.isFinite(property.distance) && property.distance >= 0
       ? `${property.distance} km from ${property.nearestHub || 'Local Hub'}`
       : property.nearestHub
         ? `${property.nearestHub} (Distance not verified)`
         : 'Hub distance not verified';
+
+  const coordNoticeEl = document.createElement('div');
+  coordNoticeEl.style.fontSize = '10px';
+  coordNoticeEl.style.color = enrichment.coordinates.isApproximateLocalityCenter ? '#0f2744' : '#475569';
+  coordNoticeEl.style.marginBottom = '6px';
+  coordNoticeEl.textContent = `${enrichment.coordinates.formattedCoords} · ${enrichment.coordinates.label}`;
 
   const provenanceEl = document.createElement('div');
   provenanceEl.style.fontSize = '10px';
@@ -235,10 +257,13 @@ export function buildSafePopupElement(
 
   container.append(
     imageWrapper,
+    imgCaptionEl,
     metaEl,
     titleEl,
     metricsRow,
+    depositEl,
     distanceEl,
+    coordNoticeEl,
     provenanceEl,
     detailsBtn
   );
@@ -267,12 +292,12 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
+    const selectedEnrichment = selectedProperty ? getPropertyDemoEnrichment(selectedProperty) : null;
     // Center coordinates for Bengaluru: [12.9716, 77.5946]
-    const initialCenter: [number, number] = selectedProperty
-      ? selectedProperty.coordinates
-      : [12.9716, 77.5946];
+    const initialCenter: [number, number] =
+      selectedEnrichment?.coordinates.coordinates || [12.9716, 77.5946];
 
-    const initialZoom = selectedProperty ? 14 : 12;
+    const initialZoom = selectedEnrichment?.coordinates.coordinates ? 14 : 12;
 
     // Create map instance
     const map = L.map(mapContainerRef.current, {
@@ -317,10 +342,19 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       'Commercial': { bg: '#0f766e', label: 'Comm' }
     };
 
-    // Enforce approved-only public map markers
-    const mappableProperties = properties.filter(isApprovedPublicProperty);
+    // Enforce approved-only public map markers with valid coordinates
+    const mappableItems = properties
+      .filter(isApprovedPublicProperty)
+      .map((property) => ({
+        property,
+        coords: getPropertyDemoEnrichment(property).coordinates.coordinates,
+      }))
+      .filter(
+        (item): item is { property: Property; coords: [number, number] } =>
+          item.coords !== null
+      );
 
-    mappableProperties.forEach(property => {
+    mappableItems.forEach(({ property, coords }) => {
       const config = categoryConfig[property.category] || { bg: '#144234', label: 'Prop' };
 
       // Clean pin icon constructed with safe DOM elements
@@ -331,7 +365,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         iconAnchor: [30, 14]
       });
 
-      const marker = L.marker(property.coordinates, { icon: customIcon }).addTo(map);
+      const marker = L.marker(coords, { icon: customIcon }).addTo(map);
       const popupElement = buildSafePopupElement(property, (prop) => {
         onSelectPropertyRef.current(prop);
       });
@@ -344,7 +378,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     });
 
     // Auto-fit bounds if we have properties and no specific one selected
-    if (mappableProperties.length > 0 && !selectedPropertyRef.current && map) {
+    if (mappableItems.length > 0 && !selectedPropertyRef.current && map) {
       const group = L.featureGroup(Object.values(markersRef.current));
       map.fitBounds(group.getBounds().pad(0.1));
     }
@@ -355,7 +389,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     const map = mapInstanceRef.current;
     if (!map || !selectedProperty) return;
 
-    map.flyTo(selectedProperty.coordinates, 14, {
+    const targetCoords = getPropertyDemoEnrichment(selectedProperty).coordinates.coordinates;
+    if (!targetCoords) return;
+
+    map.flyTo(targetCoords, 14, {
       duration: 1.2
     });
 

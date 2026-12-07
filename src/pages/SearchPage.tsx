@@ -1,16 +1,27 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
+  MarketplaceCategory,
   PreferredBhkOption,
   PreferredFurnishingOption,
   Property,
   PropertyCategory,
   PropertySourceCategory,
+  RecommendationPreferences,
+  TransactionType,
 } from '../types/property';
 import { PropertyCard } from '../components/common/PropertyCard';
+import { ProvenanceLegend } from '../components/common/ProvenanceLegend';
 import {
   getDatasetCounts,
   SOURCE_CATEGORY_LABELS,
 } from '../utils/propertySource';
+import {
+  formatInrCompact,
+  getEffectivePropertyAmount,
+  MARKETPLACE_CATEGORIES,
+  resolveTransactionType,
+} from '../utils/marketplaceHelpers';
+import { calculatePropertySuitability } from '../utils/recommendationEngine';
 import {
   AmenityMatchMode,
   amenityMatchesTerm,
@@ -30,6 +41,10 @@ import {
   Train,
   AlertCircle,
   X,
+  Info,
+  GitCompare,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 interface SearchPageProps {
@@ -37,10 +52,14 @@ interface SearchPageProps {
   onSelectProperty: (prop: Property) => void;
   compareIds: string[];
   onToggleCompare: (id: string) => void;
+  savedPropertyIds?: string[];
+  onToggleSave?: (id: string) => void;
   initialLocality?: string;
   onClearLocalityPreset?: () => void;
   initialCategory?: PropertyCategory | 'All';
   onClearCategoryPreset?: () => void;
+  preferences?: RecommendationPreferences;
+  onOpenCompare?: () => void;
 }
 
 const BHK_OPTIONS: PreferredBhkOption[] = ['Any', '1 BHK', '2 BHK', '3 BHK', '3+ BHK'];
@@ -50,21 +69,35 @@ const FURNISHING_OPTIONS: PreferredFurnishingOption[] = [
   'Semi-Furnished',
   'Unfurnished',
 ];
+const PAGE_SIZE = 12;
 
 export const SearchPage: React.FC<SearchPageProps> = ({
   properties,
   onSelectProperty,
   compareIds,
   onToggleCompare,
+  savedPropertyIds = [],
+  onToggleSave,
   initialLocality,
   onClearLocalityPreset,
   initialCategory,
   onClearCategoryPreset,
+  preferences,
+  onOpenCompare,
 }) => {
+  const [transactionType, setTransactionType] = useState<TransactionType | 'All'>('All');
+  const [marketplaceCategory, setMarketplaceCategory] = useState<MarketplaceCategory | 'All'>('All');
+
   const maxRentBound = useMemo(() => {
+    if (transactionType === 'Buy') {
+      const highestBuy = properties
+        .filter((p) => resolveTransactionType(p) === 'Buy')
+        .reduce((max, p) => Math.max(max, getEffectivePropertyAmount(p)), 0);
+      return Math.max(25_000_000, Math.ceil(highestBuy / 1_000_000) * 1_000_000);
+    }
     const highest = properties.reduce((max, p) => Math.max(max, Number(p.rent) || 0), 0);
     return Math.max(200000, Math.ceil(highest / 5000) * 5000);
-  }, [properties]);
+  }, [properties, transactionType]);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,14 +110,34 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const [preferredFurnishing, setPreferredFurnishing] =
     useState<PreferredFurnishingOption>('Any');
   const [maxBudget, setMaxBudget] = useState(maxRentBound);
+  const [hasCustomMaxBudget, setHasCustomMaxBudget] = useState(false);
+  const prevMaxRentBoundRef = useRef(maxRentBound);
   const [minBudget, setMinBudget] = useState(0);
+  const [minAreaSqFt, setMinAreaSqFt] = useState<number>(0);
+  const [maxAreaSqFt, setMaxAreaSqFt] = useState<number | undefined>(undefined);
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([]);
   const [amenityMatchMode, setAmenityMatchMode] = useState<AmenityMatchMode>('all');
   const [requiresMetroOnly, setRequiresMetroOnly] = useState(false);
   const [selectedSource, setSelectedSource] = useState<PropertySourceCategory | 'All'>('All');
   const [sortBy, setSortBy] = useState<
-    'recommended' | 'rent-asc' | 'rent-desc' | 'community' | 'distance'
+    'recommended' | 'rent-asc' | 'rent-desc' | 'area-asc' | 'area-desc' | 'community' | 'distance'
   >('recommended');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [showAllResults, setShowAllResults] = useState(false);
+
+  useEffect(() => {
+    const prevBound = prevMaxRentBoundRef.current;
+    if (prevBound !== maxRentBound) {
+      prevMaxRentBoundRef.current = maxRentBound;
+      setMaxBudget((currentMax) => {
+        if (!hasCustomMaxBudget || currentMax === prevBound) {
+          return maxRentBound;
+        }
+        return currentMax > maxRentBound ? maxRentBound : currentMax;
+      });
+      setMinBudget((currentMin) => Math.min(currentMin, maxRentBound));
+    }
+  }, [maxRentBound, hasCustomMaxBudget]);
 
   useEffect(() => {
     setSelectedLocality(initialLocality || 'All Localities');
@@ -97,6 +150,28 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     }
     setPropertySubType('All');
   }, [initialCategory]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    searchQuery,
+    transactionType,
+    marketplaceCategory,
+    selectedLocality,
+    selectedCategory,
+    propertySubType,
+    preferredBhk,
+    preferredFurnishing,
+    minBudget,
+    maxBudget,
+    minAreaSqFt,
+    maxAreaSqFt,
+    selectedAmenities,
+    amenityMatchMode,
+    requiresMetroOnly,
+    selectedSource,
+    sortBy,
+  ]);
 
   const handleCategoryChange = (cat: PropertyCategory | 'All') => {
     setSelectedCategory(cat);
@@ -140,6 +215,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   // Reset all filters
   const handleResetFilters = () => {
     setSearchQuery('');
+    setTransactionType('All');
+    setMarketplaceCategory('All');
     setSelectedLocality('All Localities');
     onClearLocalityPreset?.();
     setSelectedCategory('All');
@@ -148,25 +225,34 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     setPreferredBhk('Any');
     setPreferredFurnishing('Any');
     setMaxBudget(maxRentBound);
+    setHasCustomMaxBudget(false);
     setMinBudget(0);
+    setMinAreaSqFt(0);
+    setMaxAreaSqFt(undefined);
     setSelectedAmenities([]);
     setAmenityMatchMode('all');
     setRequiresMetroOnly(false);
     setSelectedSource('All');
     setSortBy('recommended');
+    setCurrentPage(1);
+    setShowAllResults(false);
   };
 
   const searchResult = useMemo(
     () =>
       filterPropertiesForSearch(properties, {
         searchQuery,
+        transactionType,
+        marketplaceCategory,
         selectedLocality,
         selectedCategory,
         propertySubType,
         preferredBhk,
         preferredFurnishing,
         minBudget,
-        maxBudget,
+        maxBudget: hasCustomMaxBudget || transactionType === 'Buy' ? maxBudget : undefined,
+        minAreaSqFt: minAreaSqFt > 0 ? minAreaSqFt : undefined,
+        maxAreaSqFt: maxAreaSqFt !== undefined && maxAreaSqFt > 0 ? maxAreaSqFt : undefined,
         requiresMetroOnly,
         selectedSource,
         selectedAmenities,
@@ -176,6 +262,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     [
       properties,
       searchQuery,
+      transactionType,
+      marketplaceCategory,
       selectedLocality,
       selectedCategory,
       propertySubType,
@@ -183,6 +271,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       preferredFurnishing,
       minBudget,
       maxBudget,
+      hasCustomMaxBudget,
+      minAreaSqFt,
+      maxAreaSqFt,
       requiresMetroOnly,
       selectedSource,
       selectedAmenities,
@@ -192,6 +283,31 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   );
 
   const filteredProperties = searchResult.matchedProperties;
+
+  const totalPages = Math.max(1, Math.ceil(filteredProperties.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProperties = useMemo(() => {
+    if (showAllResults || filteredProperties.length <= PAGE_SIZE) {
+      return filteredProperties;
+    }
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredProperties.slice(start, start + PAGE_SIZE);
+  }, [filteredProperties, showAllResults, safePage]);
+
+  const suitabilityById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!preferences) return map;
+    for (const prop of paginatedProperties) {
+      const evalPrefs: RecommendationPreferences = {
+        ...preferences,
+        preferredCategory: selectedCategory !== 'All' ? selectedCategory : preferences.preferredCategory,
+        targetLocality: selectedLocality !== 'All Localities' ? selectedLocality : preferences.targetLocality,
+      };
+      const result = calculatePropertySuitability(prop, evalPrefs);
+      map.set(prop.id, result.suitabilityScore);
+    }
+    return map;
+  }, [paginatedProperties, preferences, selectedCategory, selectedLocality]);
 
   const amenityPresenceCounts = useMemo(() => {
     const pool =
@@ -236,6 +352,10 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   const relaxFilterByKey = (key: RestrictingFilterDiagnostic['key']) => {
     if (key === 'query') setSearchQuery('');
+    else if (key === 'transactionType') {
+      setTransactionType('All');
+      setHasCustomMaxBudget(false);
+    } else if (key === 'marketplaceCategory') setMarketplaceCategory('All');
     else if (key === 'locality') {
       setSelectedLocality('All Localities');
       onClearLocalityPreset?.();
@@ -246,6 +366,10 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     else if (key === 'budget') {
       setMinBudget(0);
       setMaxBudget(maxRentBound);
+      setHasCustomMaxBudget(false);
+    } else if (key === 'area') {
+      setMinAreaSqFt(0);
+      setMaxAreaSqFt(undefined);
     } else if (key === 'metro') setRequiresMetroOnly(false);
     else if (key === 'source') setSelectedSource('All');
     else if (key === 'amenities') setSelectedAmenities([]);
@@ -263,6 +387,23 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       id: 'query',
       label: `Search: "${searchQuery.trim()}"`,
       onRemove: () => setSearchQuery(''),
+    });
+  }
+  if (transactionType !== 'All') {
+    activeFilterChips.push({
+      id: 'tx',
+      label: `Intent: ${transactionType}`,
+      onRemove: () => {
+        setTransactionType('All');
+        setHasCustomMaxBudget(false);
+      },
+    });
+  }
+  if (marketplaceCategory !== 'All') {
+    activeFilterChips.push({
+      id: 'mktCat',
+      label: `Segment: ${marketplaceCategory}`,
+      onRemove: () => setMarketplaceCategory('All'),
     });
   }
   if (selectedCategory !== 'All') {
@@ -304,12 +445,35 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     });
   }
   if (maxBudget < maxRentBound || minBudget > 0) {
+    const budgetChipLabel =
+      minBudget > 0 && maxBudget < maxRentBound
+        ? `Rent: ₹${minBudget.toLocaleString('en-IN')} – ₹${maxBudget.toLocaleString('en-IN')}`
+        : minBudget > 0
+          ? `Min Rent: ₹${minBudget.toLocaleString('en-IN')}`
+          : `Max Rent: ₹${maxBudget.toLocaleString('en-IN')}`;
     activeFilterChips.push({
       id: 'budget',
-      label: `Max Rent: ₹${maxBudget.toLocaleString('en-IN')}`,
+      label: budgetChipLabel,
       onRemove: () => {
         setMinBudget(0);
         setMaxBudget(maxRentBound);
+        setHasCustomMaxBudget(false);
+      },
+    });
+  }
+  if (minAreaSqFt > 0 || (maxAreaSqFt !== undefined && maxAreaSqFt > 0)) {
+    const areaLabel =
+      minAreaSqFt > 0 && maxAreaSqFt !== undefined && maxAreaSqFt > 0
+        ? `Area: ${minAreaSqFt.toLocaleString('en-IN')}–${maxAreaSqFt.toLocaleString('en-IN')} sq.ft`
+        : minAreaSqFt > 0
+          ? `Min Area: ${minAreaSqFt.toLocaleString('en-IN')} sq.ft`
+          : `Max Area: ${maxAreaSqFt?.toLocaleString('en-IN')} sq.ft`;
+    activeFilterChips.push({
+      id: 'area',
+      label: areaLabel,
+      onRemove: () => {
+        setMinAreaSqFt(0);
+        setMaxAreaSqFt(undefined);
       },
     });
   }
@@ -376,6 +540,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         </div>
       </div>
 
+      <ProvenanceLegend compact />
+
       {/* Main Grid: Sidebar Filters + Results */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8 items-start">
         {/* Filter Controls Sidebar */}
@@ -396,6 +562,50 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               <RotateCcw className="w-3 h-3" />
               <span>Clear All</span>
             </button>
+          </div>
+
+          {/* Transaction Intent (All / Rent / Buy) */}
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-slate-700 block">Transaction Intent</label>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-50 rounded-lg border border-slate-200/80">
+              {(['All', 'Rent', 'Buy'] as const).map((tx) => (
+                <button
+                  key={tx}
+                  type="button"
+                  onClick={() => {
+                    setTransactionType(tx);
+                    setHasCustomMaxBudget(false);
+                    setMinBudget(0);
+                  }}
+                  className={`text-[11px] py-1.5 px-2 rounded-md font-medium transition-colors text-center ${
+                    transactionType === tx
+                      ? 'bg-[#144234] text-white shadow-xs font-semibold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {tx}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 7-Segment Marketplace Category */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700 block">
+              Marketplace Segment
+            </label>
+            <select
+              value={marketplaceCategory}
+              onChange={(e) => setMarketplaceCategory(e.target.value as MarketplaceCategory | 'All')}
+              className="w-full text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+            >
+              <option value="All">All 7 Property Segments</option>
+              {MARKETPLACE_CATEGORIES.map((seg) => (
+                <option key={seg} value={seg}>
+                  {seg}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Property Category */}
@@ -519,27 +729,160 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             </select>
           </div>
 
-          {/* Budget Range Sliders */}
-          <div className="space-y-3">
+          {/* Rent or Asking Price Range Controls & Slider */}
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <label className="font-semibold text-slate-700">Max Monthly Rent</label>
+              <label className="font-semibold text-slate-700">
+                {transactionType === 'Buy' ? 'Asking Price Ceiling' : 'Monthly Rent Range (₹)'}
+              </label>
               <span className="font-mono tabular-nums font-bold text-[#144234]">
-                ₹{maxBudget.toLocaleString('en-IN')}
+                {transactionType === 'Buy'
+                  ? `${formatInrCompact(minBudget || 0)} – ${formatInrCompact(maxBudget)}`
+                  : `₹${minBudget.toLocaleString('en-IN')} – ₹${maxBudget.toLocaleString('en-IN')}`}
               </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="search-min-rent"
+                  className="text-[10px] font-semibold text-slate-500 uppercase block mb-1"
+                >
+                  {transactionType === 'Buy' ? 'Min Price (₹)' : 'Min Rent (₹)'}
+                </label>
+                <input
+                  id="search-min-rent"
+                  type="number"
+                  min={0}
+                  max={maxBudget}
+                  step={transactionType === 'Buy' ? 500000 : 1000}
+                  value={minBudget}
+                  onChange={(e) => {
+                    const val = Math.max(0, Number(e.target.value) || 0);
+                    setMinBudget(Math.min(val, maxBudget));
+                  }}
+                  className="w-full text-xs font-mono p-2 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="search-max-rent"
+                  className="text-[10px] font-semibold text-slate-500 uppercase block mb-1"
+                >
+                  {transactionType === 'Buy' ? 'Max Price (₹)' : 'Max Rent (₹)'}
+                </label>
+                <input
+                  id="search-max-rent"
+                  type="number"
+                  min={transactionType === 'Buy' ? 500000 : 1000}
+                  max={maxRentBound}
+                  step={transactionType === 'Buy' ? 500000 : 1000}
+                  value={maxBudget}
+                  onChange={(e) => {
+                    const floor = transactionType === 'Buy' ? 500000 : 1000;
+                    const val = Math.max(floor, Math.min(maxRentBound, Number(e.target.value) || maxRentBound));
+                    setMaxBudget(val);
+                    setHasCustomMaxBudget(val < maxRentBound);
+                    if (minBudget > val) setMinBudget(val);
+                  }}
+                  className="w-full text-xs font-mono p-2 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                />
+              </div>
             </div>
             <input
               type="range"
-              min={8000}
+              min={transactionType === 'Buy' ? 1000000 : 5000}
               max={maxRentBound}
-              step={2000}
+              step={transactionType === 'Buy' ? 500000 : 2000}
               value={maxBudget}
-              onChange={(e) => setMaxBudget(Number(e.target.value))}
+              aria-label={transactionType === 'Buy' ? 'Max Asking Price Slider' : 'Max Monthly Rent Slider'}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setMaxBudget(val);
+                setHasCustomMaxBudget(val < maxRentBound);
+                if (minBudget > val) setMinBudget(val);
+              }}
               className="w-full accent-[#144234] cursor-pointer"
             />
             <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-              <span>₹8k/mo</span>
-              <span>₹{Math.round(maxRentBound / 2000)}k/mo</span>
-              <span>₹{Math.round(maxRentBound / 1000)}k/mo</span>
+              <span>{transactionType === 'Buy' ? '₹10 L' : '₹5k/mo'}</span>
+              <span>
+                {transactionType === 'Buy'
+                  ? formatInrCompact(Math.round(maxRentBound / 2))
+                  : `₹${Math.round(maxRentBound / 2000)}k/mo`}
+              </span>
+              <span>
+                {transactionType === 'Buy'
+                  ? formatInrCompact(maxRentBound)
+                  : `₹${Math.round(maxRentBound / 1000)}k/mo`}
+              </span>
+            </div>
+          </div>
+
+          {/* Area Range Filter */}
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between text-xs">
+              <label className="font-semibold text-slate-700">Area Range (sq.ft)</label>
+              {(minAreaSqFt > 0 || (maxAreaSqFt !== undefined && maxAreaSqFt > 0)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMinAreaSqFt(0);
+                    setMaxAreaSqFt(undefined);
+                  }}
+                  className="text-[10px] text-[#144234] font-semibold hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="search-min-area"
+                  className="text-[10px] font-semibold text-slate-500 uppercase block mb-1"
+                >
+                  Min sq.ft
+                </label>
+                <input
+                  id="search-min-area"
+                  type="number"
+                  min={0}
+                  step={50}
+                  placeholder="Any"
+                  value={minAreaSqFt > 0 ? minAreaSqFt : ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    setMinAreaSqFt(raw === '' ? 0 : Math.max(0, Number(raw) || 0));
+                  }}
+                  className="w-full text-xs font-mono p-2 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="search-max-area"
+                  className="text-[10px] font-semibold text-slate-500 uppercase block mb-1"
+                >
+                  Max sq.ft
+                </label>
+                <input
+                  id="search-max-area"
+                  type="number"
+                  min={50}
+                  step={50}
+                  placeholder="Any"
+                  value={maxAreaSqFt !== undefined && maxAreaSqFt > 0 ? maxAreaSqFt : ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (raw === '') {
+                      setMaxAreaSqFt(undefined);
+                    } else {
+                      const val = Math.max(0, Number(raw) || 0);
+                      setMaxAreaSqFt(val > 0 ? val : undefined);
+                    }
+                  }}
+                  className="w-full text-xs font-mono p-2 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                />
+              </div>
             </div>
           </div>
 
@@ -678,7 +1021,17 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {compareIds.length >= 2 && onOpenCompare && (
+                <button
+                  type="button"
+                  onClick={onOpenCompare}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#144234] text-white font-semibold hover:bg-[#1B5441] transition-colors"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  <span>Compare Selected ({compareIds.length})</span>
+                </button>
+              )}
               <span className="text-slate-400">Sort by:</span>
               <select
                 value={sortBy}
@@ -688,6 +1041,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <option value="recommended">Featured Order</option>
                 <option value="rent-asc">Rent: Low to High</option>
                 <option value="rent-desc">Rent: High to Low</option>
+                <option value="area-asc">Area: Small to Large</option>
+                <option value="area-desc">Area: Large to Small</option>
                 <option value="community">Community Livability Score</option>
                 <option value="distance">Proximity to Transit Hub</option>
               </select>
@@ -724,18 +1079,124 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             </div>
           )}
 
+          {/* Honest notice when fewer than 2 matching properties are available */}
+          {filteredProperties.length === 1 && (
+            <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Only <strong>1 matching property</strong> was found for your active filters.
+                  Unrelated listings are not shown as exact matches. Widen your locality, rent,
+                  area, or amenity filters to compare 2 or more properties.
+                </span>
+              </div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-white border border-amber-300 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors"
+                >
+                  Widen / Reset Filters
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Cards Grid */}
           {filteredProperties.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-              {filteredProperties.map((prop) => (
-                <PropertyCard
-                  key={prop.id}
-                  property={prop}
-                  onSelect={onSelectProperty}
-                  isCompared={compareIds.includes(prop.id)}
-                  onToggleCompare={onToggleCompare}
-                />
-              ))}
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                {paginatedProperties.map((prop) => (
+                  <PropertyCard
+                    key={prop.id}
+                    property={prop}
+                    onSelect={onSelectProperty}
+                    isCompared={compareIds.includes(prop.id)}
+                    onToggleCompare={onToggleCompare}
+                    isSaved={savedPropertyIds.includes(prop.id)}
+                    onToggleSave={onToggleSave}
+                    suitabilityScore={suitabilityById.get(prop.id)}
+                  />
+                ))}
+              </div>
+
+              {filteredProperties.length > PAGE_SIZE && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white px-4 py-3 rounded-xl border border-slate-200 text-xs">
+                  <div className="text-slate-600">
+                    {showAllResults ? (
+                      <>
+                        Showing all{' '}
+                        <span className="font-mono font-bold text-slate-900">
+                          {filteredProperties.length}
+                        </span>{' '}
+                        matching properties
+                      </>
+                    ) : (
+                      <>
+                        Showing{' '}
+                        <span className="font-mono font-bold text-slate-900">
+                          {(safePage - 1) * PAGE_SIZE + 1}–
+                          {Math.min(safePage * PAGE_SIZE, filteredProperties.length)}
+                        </span>{' '}
+                        of{' '}
+                        <span className="font-mono font-bold text-slate-900">
+                          {filteredProperties.length}
+                        </span>{' '}
+                        matching properties (Page {safePage} of {totalPages})
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!showAllResults && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={safePage <= 1}
+                          onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Previous</span>
+                        </button>
+                        {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            onClick={() => setCurrentPage(pageNum)}
+                            className={`px-2.5 py-1.5 rounded-lg font-mono text-xs border transition-colors ${
+                              pageNum === safePage
+                                ? 'bg-[#144234] text-white border-[#144234] font-semibold'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {pageNum}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={safePage >= totalPages}
+                          onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAllResults((prev) => !prev);
+                        setCurrentPage(1);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 font-semibold hover:bg-slate-100 transition-colors"
+                    >
+                      {showAllResults ? 'Paginate (12/page)' : `Show All (${filteredProperties.length})`}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             /* Helpful Empty State with Restricting Filter & Missing Amenity Diagnostics */

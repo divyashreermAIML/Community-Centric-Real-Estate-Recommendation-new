@@ -61,11 +61,31 @@ import {
   type AmenityMatchMode,
 } from './src/utils/amenities.ts';
 import {
+  PreferencesPersistenceError,
+  getAllPropertyViewCounts,
+  getPreferencesStorageStatus,
+  getUserRecommendationPreferences,
+  hydrateUserProfile,
+  hydrateUserProfilesList,
+  incrementPropertyViewCount,
+  isMissingPreferencesSchemaError,
+  saveProviderAccountType,
+  saveUserOnboardingPreferences,
+  saveUserRecommendationPreferences,
+  toggleUserSavedProperty,
+} from './src/server/preferencesStore.ts';
+import {
+  MARKETPLACE_CATEGORIES,
+  resolveMarketplaceCategory,
+  resolveTransactionType,
+} from './src/utils/marketplaceHelpers.ts';
+import {
   checkSupabaseReady,
   getSupabaseEnvStatus,
 } from './src/server/supabaseClient.ts';
 import {
   getPhase2MigrationSql,
+  listAllMigrationSqlScripts,
   runPhase2Migration,
 } from './src/server/migratePhase1Data.ts';
 import {
@@ -124,6 +144,87 @@ function sendGenuineError(res: Response, err: unknown, fallbackMessage: string):
   const message =
     err instanceof GenuinePersistenceError && err.message ? err.message : fallbackMessage;
   res.status(status).json({ error: message });
+}
+
+function sendPreferencesError(res: Response, err: unknown, fallbackMessage: string): void {
+  const status = err instanceof PreferencesPersistenceError ? err.statusCode : 500;
+  const message =
+    err instanceof PreferencesPersistenceError && err.message ? err.message : fallbackMessage;
+  res.status(status).json({ error: message });
+}
+
+async function loadPublicPropertiesWithGenuineIsolation() {
+  const catalogPromise = listPublicProperties();
+  const genuinePromise = listPublicGenuineProperties().catch((err) => {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(
+      '[Public Properties] Genuine-properties query failed; continuing with catalog listings only:',
+      reason
+    );
+    return [] as Awaited<ReturnType<typeof listPublicGenuineProperties>>;
+  });
+
+  const [catalogProperties, genuineProperties] = await Promise.all([
+    catalogPromise,
+    genuinePromise,
+  ]);
+
+  return [...genuineProperties, ...catalogProperties];
+}
+
+let migration005WarningLogged = false;
+function warnMigration005Once(context: string, err: unknown): void {
+  if (migration005WarningLogged) return;
+  migration005WarningLogged = true;
+  const reason = err instanceof Error ? err.message : String(err);
+  console.warn(`[Preferences/005 Isolation] ${context}:`, reason);
+}
+
+async function hydrateUserProfileWithMigrationIsolation(user: UserProfile): Promise<UserProfile> {
+  try {
+    return await hydrateUserProfile(user);
+  } catch (err) {
+    if (isMissingPreferencesSchemaError(err)) {
+      warnMigration005Once(
+        'User preferences hydration skipped because Migration 005 tables are not created yet',
+        err
+      );
+      return user;
+    }
+    throw err;
+  }
+}
+
+async function hydrateUserProfilesListWithMigrationIsolation(
+  users: UserProfile[]
+): Promise<UserProfile[]> {
+  try {
+    return await hydrateUserProfilesList(users);
+  } catch (err) {
+    if (isMissingPreferencesSchemaError(err)) {
+      warnMigration005Once(
+        'User preferences list hydration skipped because Migration 005 tables are not created yet',
+        err
+      );
+      return users;
+    }
+    throw err;
+  }
+}
+
+async function getAllPropertyViewCountsWithMigrationIsolation(): Promise<Record<string, number>> {
+  try {
+    return await getAllPropertyViewCounts();
+  } catch (err) {
+    if (isMissingPreferencesSchemaError(err)) {
+      warnMigration005Once(
+        'Property view counts skipped because Migration 005 tables are not created yet',
+        err
+      );
+      return {};
+    }
+    throw err;
+  }
 }
 
 async function establishServerSession(req: Request, user: UserProfile): Promise<void> {
@@ -253,6 +354,7 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         : null;
     const cmSummary = await getCurrentMarketSummary();
     const genuineStatus = await getGenuineStorageStatus();
+    const preferencesStatus = await getPreferencesStorageStatus();
     res.json({
       ...envStatus,
       connected: readiness.connected,
@@ -276,6 +378,7 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         latestMarketsCount: cmSummary.latestBenchmarks.length,
       },
       genuineProperties: genuineStatus,
+      preferencesPersistence: preferencesStatus,
     });
   });
 
@@ -299,17 +402,32 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         return;
       }
 
-      await establishServerSession(req, result.user);
+      if (body.providerAccountType && result.user.role === 'owner') {
+        try {
+          await saveProviderAccountType(result.user.id, body.providerAccountType);
+        } catch (prefErr) {
+          if (isMissingPreferencesSchemaError(prefErr)) {
+            warnMigration005Once(
+              'Provider account type persistence skipped because Migration 005 tables are not created yet',
+              prefErr
+            );
+          } else {
+            throw prefErr;
+          }
+        }
+      }
+      const hydratedUser = await hydrateUserProfileWithMigrationIsolation(result.user);
+      await establishServerSession(req, hydratedUser);
       const sessionExpiresAt = Date.now() + SHORT_LIVED_TOKEN_TTL_MS;
-      const token = signSessionToken(result.user, req.sessionID);
+      const token = signSessionToken(hydratedUser, req.sessionID);
       res.status(201).json({
-        user: result.user,
+        user: hydratedUser,
         sessionToken: token,
         sessionExpiresAt,
       });
     } catch (err) {
       console.error('Register error:', err);
-      res.status(500).json({ error: 'Failed to process registration.' });
+      sendPreferencesError(res, err, 'Failed to process registration.');
     }
   });
 
@@ -326,17 +444,18 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         return;
       }
 
-      await establishServerSession(req, result.user);
+      const hydratedUser = await hydrateUserProfileWithMigrationIsolation(result.user);
+      await establishServerSession(req, hydratedUser);
       const sessionExpiresAt = Date.now() + SHORT_LIVED_TOKEN_TTL_MS;
-      const token = signSessionToken(result.user, req.sessionID);
+      const token = signSessionToken(hydratedUser, req.sessionID);
       res.status(200).json({
-        user: result.user,
+        user: hydratedUser,
         sessionToken: token,
         sessionExpiresAt,
       });
     } catch (err) {
       console.error('Login error:', err);
-      res.status(500).json({ error: 'Failed to process sign in.' });
+      sendPreferencesError(res, err, 'Failed to process sign in.');
     }
   });
 
@@ -364,19 +483,25 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     res.status(200).json({ success: true });
   });
 
-  app.get('/api/auth/me', (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/auth/me', async (req: AuthenticatedRequest, res: Response) => {
     if (!req.authUser) {
       res.status(200).json({ user: null });
       return;
     }
-    const activeSid = req.authSessionId || (req.session?.userId ? req.sessionID : undefined);
-    const sessionExpiresAt = Date.now() + SHORT_LIVED_TOKEN_TTL_MS;
-    const sessionToken = signSessionToken(req.authUser, activeSid);
-    res.status(200).json({
-      user: req.authUser,
-      sessionToken,
-      sessionExpiresAt,
-    });
+    try {
+      const hydratedUser = await hydrateUserProfileWithMigrationIsolation(req.authUser);
+      const activeSid = req.authSessionId || (req.session?.userId ? req.sessionID : undefined);
+      const sessionExpiresAt = Date.now() + SHORT_LIVED_TOKEN_TTL_MS;
+      const sessionToken = signSessionToken(hydratedUser, activeSid);
+      res.status(200).json({
+        user: hydratedUser,
+        sessionToken,
+        sessionExpiresAt,
+      });
+    } catch (err) {
+      console.error('Fetch current user error:', err);
+      sendPreferencesError(res, err, 'Failed to load authenticated profile.');
+    }
   });
 
   app.patch(
@@ -385,6 +510,17 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const body = req.body as UpdateProfilePayload;
+        if (
+          req.authUser!.role === 'user' &&
+          body?.providerAccountType !== undefined &&
+          String(body.providerAccountType).trim() !== ''
+        ) {
+          res.status(403).json({
+            error: 'Seeker accounts cannot configure provider account settings.',
+          });
+          return;
+        }
+
         const result = await updateUserProfile(req.authUser!.id, body);
 
         if (result.error || !result.user) {
@@ -392,10 +528,105 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
           return;
         }
 
-        res.status(200).json({ user: result.user });
+        if (body.providerAccountType && (result.user.role === 'owner' || result.user.role === 'admin')) {
+          try {
+            await saveProviderAccountType(result.user.id, body.providerAccountType);
+          } catch (prefErr) {
+            if (isMissingPreferencesSchemaError(prefErr)) {
+              warnMigration005Once(
+                'Provider account type persistence skipped because Migration 005 tables are not created yet',
+                prefErr
+              );
+            } else {
+              throw prefErr;
+            }
+          }
+        }
+
+        res.status(200).json({ user: await hydrateUserProfileWithMigrationIsolation(result.user) });
       } catch (err) {
         console.error('Update profile error:', err);
-        res.status(500).json({ error: 'Failed to update profile.' });
+        sendPreferencesError(res, err, 'Failed to update profile.');
+      }
+    }
+  );
+
+  app.patch(
+    '/api/auth/onboarding',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const savedPrefs = await saveUserOnboardingPreferences(req.authUser!.id, req.body || {});
+        const hydratedUser = await hydrateUserProfile(req.authUser!);
+        res.status(200).json({
+          onboardingPreferences: savedPrefs,
+          user: hydratedUser,
+        });
+      } catch (err) {
+        console.error('Save onboarding error:', err);
+        sendPreferencesError(res, err, 'Failed to save seeker onboarding preferences.');
+      }
+    }
+  );
+
+  app.get(
+    '/api/auth/recommendation-preferences',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const recommendationPreferences = await getUserRecommendationPreferences(
+          req.authUser!.id
+        );
+        res.status(200).json({ recommendationPreferences });
+      } catch (err) {
+        console.error('Load recommendation preferences error:', err);
+        sendPreferencesError(res, err, 'Failed to load saved recommendation preferences.');
+      }
+    }
+  );
+
+  const handleSaveRecommendationPreferences = async (
+    req: AuthenticatedRequest,
+    res: Response
+  ) => {
+    try {
+      const recommendationPreferences = await saveUserRecommendationPreferences(
+        req.authUser!.id,
+        req.body && typeof req.body === 'object' ? req.body : {}
+      );
+      const hydratedUser = await hydrateUserProfile(req.authUser!);
+      res.status(200).json({
+        recommendationPreferences,
+        user: hydratedUser,
+      });
+    } catch (err) {
+      console.error('Save recommendation preferences error:', err);
+      sendPreferencesError(res, err, 'Failed to save recommendation preferences.');
+    }
+  };
+
+  app.put('/api/auth/recommendation-preferences', requireAuth, handleSaveRecommendationPreferences);
+  app.patch(
+    '/api/auth/recommendation-preferences',
+    requireAuth,
+    handleSaveRecommendationPreferences
+  );
+
+  app.post(
+    '/api/saved-properties/toggle',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const propertyId = String((req.body as { propertyId?: string })?.propertyId || '').trim();
+        if (!propertyId || !/^[A-Za-z0-9_-]{3,80}$/.test(propertyId)) {
+          res.status(400).json({ error: 'Valid propertyId is required.' });
+          return;
+        }
+        const result = await toggleUserSavedProperty(req.authUser!.id, propertyId);
+        res.status(200).json(result);
+      } catch (err) {
+        console.error('Toggle saved property error:', err);
+        sendPreferencesError(res, err, 'Failed to update saved properties.');
       }
     }
   );
@@ -432,11 +663,107 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     requireRole(['admin']),
     async (_req: AuthenticatedRequest, res: Response) => {
       try {
-        const users = await listAllUsers();
+        const users = await hydrateUserProfilesListWithMigrationIsolation(await listAllUsers());
         res.status(200).json({ users });
       } catch (err) {
         console.error('List users error:', err);
-        res.status(500).json({ error: 'Failed to load user directory.' });
+        sendPreferencesError(res, err, 'Failed to load user directory.');
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/platform-analytics',
+    requireAuth,
+    requireRole(['admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const [usersRaw, allManageable, enquiriesRes, feedbackRes] = await Promise.all([
+          listAllUsers(),
+          listManageableProperties(req.authUser!),
+          listManageableEnquiries(req.authUser!),
+          listUserFeedbackForActor(req.authUser!),
+        ]);
+
+        const users = await hydrateUserProfilesListWithMigrationIsolation(usersRaw);
+        const nonHistorical = allManageable.filter((p) => !String(p.id).startsWith('HIST-BLR-'));
+        const historicalCount = allManageable.length - nonHistorical.length;
+        const marketplaceBreakdown: Record<string, number> = {};
+        for (const cat of MARKETPLACE_CATEGORIES) {
+          marketplaceBreakdown[cat] = 0;
+        }
+
+        let buyCount = 0;
+        let rentCount = 0;
+        let sampleCount = 0;
+        let verifiedCount = 0;
+        let pendingCount = 0;
+        let staleCount = 0;
+        const nowMs = Date.now();
+        const staleCutoffMs = 45 * 24 * 60 * 60 * 1000;
+
+        for (const prop of nonHistorical) {
+          const mkt = resolveMarketplaceCategory(prop);
+          marketplaceBreakdown[mkt] = (marketplaceBreakdown[mkt] || 0) + 1;
+          if (resolveTransactionType(prop) === 'Buy') buyCount += 1;
+          else rentCount += 1;
+
+          if (prop.isSample) sampleCount += 1;
+          else if (prop.verificationStatus === 'Verified') verifiedCount += 1;
+
+          if (prop.approvalStatus === 'pending') pendingCount += 1;
+          const updatedTs = Date.parse(prop.updatedAt || prop.createdAt || '');
+          if (Number.isFinite(updatedTs) && nowMs - updatedTs > staleCutoffMs) {
+            staleCount += 1;
+          }
+        }
+
+        const providerTypes: Record<string, number> = {};
+        for (const u of users.filter((usr) => usr.role === 'owner')) {
+          const pt = u.providerAccountType || 'Individual Owner (Unspecified)';
+          providerTypes[pt] = (providerTypes[pt] || 0) + 1;
+        }
+
+        const allFeedback = feedbackRes.feedback || [];
+        const reportedListings = allFeedback.filter((fb) =>
+          String(fb.message || '').startsWith('[REPORTED LISTING]')
+        );
+
+        res.status(200).json({
+          users: {
+            total: users.length,
+            seekers: users.filter((u) => u.role === 'user').length,
+            providers: users.filter((u) => u.role === 'owner').length,
+            admins: users.filter((u) => u.role === 'admin').length,
+            onboardedSeekers: users.filter((u) => u.onboardingPreferences?.completed).length,
+            providerTypes,
+          },
+          listings: {
+            activeCatalogTotal: nonHistorical.length,
+            publishedCount: nonHistorical.filter((p) => p.isPublished && p.approvalStatus === 'approved').length,
+            pendingApprovalCount: pendingCount,
+            sampleCount,
+            verifiedRealCount: verifiedCount,
+            historicalArchivedCount: historicalCount,
+            buyCount,
+            rentCount,
+            staleCount,
+            marketplaceBreakdown,
+          },
+          engagement: {
+            totalEnquiries: enquiriesRes.enquiries?.length ?? 0,
+            openEnquiries: (enquiriesRes.enquiries || []).filter((e) => e.status === 'open').length,
+            totalFeedbackCount: allFeedback.length,
+            reportedListingCount: reportedListings.length,
+            openReportsCount: reportedListings.filter(
+              (r) => r.status === 'submitted' || r.status === 'in_review'
+            ).length,
+            viewsByPropertyId: await getAllPropertyViewCountsWithMigrationIsolation(),
+          },
+        });
+      } catch (err) {
+        console.error('Admin platform analytics error:', err);
+        sendPreferencesError(res, err, 'Failed to load admin platform analytics.');
       }
     }
   );
@@ -478,11 +805,12 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     requireRole(['admin']),
     (_req: AuthenticatedRequest, res: Response) => {
       const sql = getPhase2MigrationSql();
-      if (!sql) {
+      const migrations = listAllMigrationSqlScripts();
+      if (!sql && migrations.length === 0) {
         res.status(404).json({ error: 'Migration SQL file not found.' });
         return;
       }
-      res.status(200).json({ filename: '001_phase2_schema.sql', sql });
+      res.status(200).json({ filename: '001_phase2_schema.sql', sql, migrations });
     }
   );
 
@@ -520,14 +848,17 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
   // --- Phase 2 Public & Role-Protected Property Routes ---
   app.get('/api/properties', async (req: Request, res: Response) => {
     try {
-      const [catalogProperties, genuineProperties] = await Promise.all([
-        listPublicProperties(),
-        listPublicGenuineProperties(),
-      ]);
-      const properties = [...genuineProperties, ...catalogProperties];
+      const properties = await loadPublicPropertiesWithGenuineIsolation();
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
       const locality = typeof req.query.locality === 'string' ? req.query.locality : undefined;
       const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const rawTx = typeof req.query.transactionType === 'string' ? req.query.transactionType : undefined;
+      const transactionType =
+        rawTx === 'Rent' || rawTx === 'Buy' || rawTx === 'All' ? rawTx : undefined;
+      const marketplaceCategory =
+        typeof req.query.marketplaceCategory === 'string'
+          ? (req.query.marketplaceCategory as any)
+          : undefined;
       const subType = typeof req.query.subType === 'string' ? req.query.subType : undefined;
       const bhk = typeof req.query.bhk === 'string' ? req.query.bhk : undefined;
       const furnishing = typeof req.query.furnishing === 'string' ? req.query.furnishing : undefined;
@@ -545,49 +876,104 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         req.query.amenityMode === 'any' || req.query.amenityMode === 'all'
           ? req.query.amenityMode
           : undefined;
-      const minBudget =
-        typeof req.query.minBudget === 'string' && req.query.minBudget.trim() !== ''
-          ? Number(req.query.minBudget)
-          : undefined;
-      const maxBudget =
-        typeof req.query.maxBudget === 'string' && req.query.maxBudget.trim() !== ''
-          ? Number(req.query.maxBudget)
-          : undefined;
+      const parseOptionalNonNegNumber = (raw: unknown): number | undefined => {
+        if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 0 ? n : undefined;
+      };
+      const minBudget = parseOptionalNonNegNumber(req.query.minBudget);
+      const maxBudget = parseOptionalNonNegNumber(req.query.maxBudget);
+      const minAreaSqFt = parseOptionalNonNegNumber(req.query.minArea ?? req.query.minAreaSqFt);
+      const maxAreaSqFt = parseOptionalNonNegNumber(req.query.maxArea ?? req.query.maxAreaSqFt);
       const metro = req.query.metro === 'true' ? true : undefined;
+      const allowedSortBy = new Set([
+        'recommended',
+        'rent-asc',
+        'rent-desc',
+        'area-asc',
+        'area-desc',
+        'community',
+        'distance',
+      ]);
+      const sortBy =
+        typeof req.query.sortBy === 'string' && allowedSortBy.has(req.query.sortBy)
+          ? (req.query.sortBy as
+              | 'recommended'
+              | 'rent-asc'
+              | 'rent-desc'
+              | 'area-asc'
+              | 'area-desc'
+              | 'community'
+              | 'distance')
+          : undefined;
+
+      const rawPage = parseOptionalNonNegNumber(req.query.page);
+      const rawLimit = parseOptionalNonNegNumber(req.query.limit);
+      const isPaginated = rawPage !== undefined || rawLimit !== undefined;
+      const safeLimit =
+        rawLimit !== undefined ? Math.min(100, Math.max(1, Math.round(rawLimit))) : 24;
+      const safePage = rawPage !== undefined ? Math.max(1, Math.round(rawPage)) : 1;
 
       const hasQueryFilters = Boolean(
         q ||
           locality ||
           category ||
+          transactionType ||
+          marketplaceCategory ||
           subType ||
           bhk ||
           furnishing ||
           (amenitiesList && amenitiesList.length > 0) ||
           minBudget !== undefined ||
           maxBudget !== undefined ||
-          metro !== undefined
+          minAreaSqFt !== undefined ||
+          maxAreaSqFt !== undefined ||
+          metro !== undefined ||
+          sortBy !== undefined
       );
 
-      if (!hasQueryFilters) {
-        res.status(200).json({ properties });
+      const matched = hasQueryFilters
+        ? filterPropertiesForSearch(properties, {
+            searchQuery: q,
+            selectedLocality: locality,
+            selectedCategory: category,
+            transactionType,
+            marketplaceCategory,
+            propertySubType: subType,
+            preferredBhk: bhk,
+            preferredFurnishing: furnishing,
+            minBudget,
+            maxBudget,
+            minAreaSqFt,
+            maxAreaSqFt,
+            requiresMetroOnly: metro,
+            selectedAmenities: amenitiesList,
+            amenityMatchMode: amenityMode || 'all',
+            sortBy,
+          }).matchedProperties
+        : properties;
+
+      const totalCount = matched.length;
+      if (!isPaginated) {
+        res.status(200).json({
+          properties: matched,
+          totalCount,
+        });
         return;
       }
 
-      const filtered = filterPropertiesForSearch(properties, {
-        searchQuery: q,
-        selectedLocality: locality,
-        selectedCategory: category,
-        propertySubType: subType,
-        preferredBhk: bhk,
-        preferredFurnishing: furnishing,
-        minBudget,
-        maxBudget,
-        requiresMetroOnly: metro,
-        selectedAmenities: amenitiesList,
-        amenityMatchMode: amenityMode || 'all',
-      });
+      const totalPages = Math.max(1, Math.ceil(totalCount / safeLimit));
+      const boundedPage = Math.min(safePage, totalPages);
+      const start = (boundedPage - 1) * safeLimit;
+      const paginated = matched.slice(start, start + safeLimit);
 
-      res.status(200).json({ properties: filtered.matchedProperties });
+      res.status(200).json({
+        properties: paginated,
+        totalCount,
+        page: boundedPage,
+        limit: safeLimit,
+        totalPages,
+      });
     } catch (err) {
       console.error('List public properties error:', err);
       sendGenuineError(res, err, 'Failed to load property listings.');
@@ -604,6 +990,21 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
         source: result.source,
         notice:
           'Historical dataset: April–July 2022. These records are for academic analysis and do not represent current property availability or current market prices.',
+        datasetMeta: Object.freeze({
+          datasetTitle: 'House Rent Prediction Dataset (Bengaluru Subset)',
+          sourceCsvIdentifier: 'House_Rent_Dataset_347368b0.csv',
+          datasetPeriod: 'April–July 2022',
+          cleaningPipeline: '4,746 India records → 886 Bengaluru records → 879 cleaned records',
+          unavailableFields: Object.freeze([
+            'community livability scores',
+            'GPS coordinates',
+            'amenities',
+            'security deposits',
+            'property photos',
+          ]),
+          attributionGapNote:
+            'Original author, publication date, licence, and external download URL are not available in this repository.',
+        }),
       });
     } catch (err) {
       console.error('Historical insights endpoint error:', err);
@@ -624,11 +1025,7 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
 
   app.get('/api/ml/property-predictions', async (_req: Request, res: Response) => {
     try {
-      const [catalogProperties, genuineProperties] = await Promise.all([
-        listPublicProperties(),
-        listPublicGenuineProperties(),
-      ]);
-      const properties = [...genuineProperties, ...catalogProperties];
+      const properties = await loadPublicPropertiesWithGenuineIsolation();
       const modelInfo = getMlModelSummary();
       const predictionsByPropertyId: Record<string, ReturnType<typeof predictRentForProperty>> = {};
       for (const prop of properties) {
@@ -998,6 +1395,87 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     }
   });
 
+  app.post('/api/properties/:id/view', async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(targetId) || targetId.startsWith('HIST-BLR-')) {
+        res.status(400).json({ error: 'Invalid or non-trackable property ID.' });
+        return;
+      }
+      let prop = await getPropertyByIdForActor(targetId, req.authUser);
+      if (!prop && targetId.startsWith('GEN-BLR-')) {
+        prop = await getGenuinePropertyByIdForActor(targetId, req.authUser);
+      }
+      if (!prop) {
+        res.status(404).json({ error: 'Property listing not found.' });
+        return;
+      }
+      const count = await incrementPropertyViewCount(targetId);
+      res.status(200).json({ propertyId: targetId, views: count });
+    } catch (err) {
+      if (isMissingPreferencesSchemaError(err)) {
+        warnMigration005Once(
+          'Property view tracking unavailable until Migration 005 is applied in Supabase',
+          err
+        );
+      } else {
+        console.error('Property view tracking error:', err);
+      }
+      sendPreferencesError(res, err, 'Failed to record property view.');
+    }
+  });
+
+  app.get(
+    '/api/manage/view-counts',
+    requireAuth,
+    requireRole(['owner', 'admin']),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        res.status(200).json({ viewsById: await getAllPropertyViewCounts() });
+      } catch (err) {
+        if (isMissingPreferencesSchemaError(err)) {
+          warnMigration005Once(
+            'Provider view counts unavailable until Migration 005 is applied in Supabase',
+            err
+          );
+        } else {
+          console.error('View counts fetch error:', err);
+        }
+        sendPreferencesError(res, err, 'Failed to load property view metrics.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/properties/:id/report',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const propertyId = String(req.params.id || '').trim();
+        const reason = String((req.body as { reason?: string })?.reason || 'Data issue').trim();
+        const details = String((req.body as { details?: string })?.details || '').trim();
+        if (details.length < 5) {
+          res.status(400).json({ error: 'Please enter at least 5 characters describing the issue.' });
+          return;
+        }
+        const message = `[REPORTED LISTING] Reason: ${reason} — ${details}`.slice(0, 1900);
+        const result = await createUserFeedback(req.authUser!, {
+          category: 'property_data',
+          propertyId,
+          message,
+        });
+        if (result.error || !result.feedback) {
+          res.status(result.status || 400).json({ error: result.error });
+          return;
+        }
+        res.status(201).json({ report: result.feedback });
+      } catch (err) {
+        console.error('Report listing error:', err);
+        res.status(500).json({ error: 'Failed to submit listing report.' });
+      }
+    }
+  );
+
   app.post(
     '/api/properties',
     requireAuth,
@@ -1087,10 +1565,11 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
     requireRole(['admin']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
-        const { decision, notes, verificationStatus } = req.body as {
+        const { decision, notes, verificationStatus, isPublished } = req.body as {
           decision: AdminVerificationDecision;
           notes?: string;
           verificationStatus?: VerificationStatus;
+          isPublished?: boolean;
         };
 
         const result = await verifyPropertyByAdmin(
@@ -1098,7 +1577,8 @@ export async function createApp(options?: { skipFrontendMiddleware?: boolean }) 
           decision,
           req.authUser!,
           notes || '',
-          verificationStatus
+          verificationStatus,
+          typeof isPublished === 'boolean' ? isPublished : true
         );
 
         if (result.error || !result.property) {

@@ -27,10 +27,17 @@ import {
   GitCompare,
   History,
   BarChart3,
+  Bookmark,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getAvailableLocalityOptions } from '../utils/amenities';
-import type { UserPersona, UserProfile, UserRole } from '../types/auth';
+import type {
+  ProviderAccountType,
+  UserPersona,
+  UserProfile,
+  UserRole,
+} from '../types/auth';
 import type {
   Property,
   PropertyCategory,
@@ -61,6 +68,7 @@ interface ProfilePageProps {
     category?: PropertyCategory | 'All';
   }) => void;
   onPreferencesSynced?: (prefs: RecommendationPreferences) => void;
+  onOpenOnboarding?: () => void;
 }
 
 const ROLE_BADGE_STYLES: Record<UserRole, string> = {
@@ -85,13 +93,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onOpenSearchForLocality,
   onOpenSearchWithFilters,
   onPreferencesSynced,
+  onOpenOnboarding,
 }) => {
-  const { user, logout, updateProfile, changePassword, authFetch } = useAuth();
+  const {
+    user,
+    logout,
+    updateProfile,
+    changePassword,
+    authFetch,
+    onboardingPreferences,
+    savedPropertyIds,
+    toggleSavedProperty,
+  } = useAuth();
 
   // Profile form state
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [persona, setPersona] = useState<UserPersona>(user?.persona || 'Student');
+  const [providerAccountType, setProviderAccountType] = useState<ProviderAccountType>(
+    user?.providerAccountType || 'Individual Owner'
+  );
   const [preferredLocality, setPreferredLocality] = useState(
     user?.preferredLocality || 'All Localities'
   );
@@ -138,6 +159,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setFullName(user.fullName);
       setPhone(user.phone || '');
       setPersona(user.persona);
+      setProviderAccountType(user.providerAccountType || 'Individual Owner');
       setPreferredLocality(user.preferredLocality);
       setOrganizationOrCollege(user.organizationOrCollege || '');
       setBio(user.bio || '');
@@ -223,6 +245,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     return rankProperties(properties, previewPrefs).slice(0, 3);
   }, [properties, liveProfilePreferences, previewCategoryTab]);
 
+  const savedPropertiesList = useMemo(
+    () => properties.filter((p) => savedPropertyIds.includes(p.id)),
+    [properties, savedPropertyIds]
+  );
+
   if (!user) return null;
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -233,6 +260,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       fullName,
       phone,
       persona,
+      ...(user.role === 'owner' ? { providerAccountType } : {}),
       preferredLocality,
       organizationOrCollege,
       bio,
@@ -600,6 +628,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 onSelect={(prop) => onSelectProperty(prop, match)}
                 isCompared={compareIds.includes(match.property.id)}
                 onToggleCompare={onToggleCompare}
+                isSaved={savedPropertyIds.includes(match.property.id)}
+                onToggleSave={(id) => void toggleSavedProperty(id)}
                 suitabilityScore={match.suitabilityScore}
                 rank={match.rank}
                 scoreBreakdownSnippet={match.keyHighlights.join(' · ')}
@@ -610,6 +640,53 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-600">
             No published listings matched right now. Use <span className="font-semibold">All Property Search</span> or{' '}
             <span className="font-semibold">Open Full MCDA Wizard</span> to adjust filters.
+          </div>
+        )}
+      </div>
+
+      {/* Saved Properties & Onboarding Preferences */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#144234]">
+              <Bookmark className="w-3.5 h-3.5" />
+              <span>Saved Properties Watchlist ({savedPropertiesList.length})</span>
+            </div>
+            <p className="text-xs text-slate-500">
+              {onboardingPreferences?.completed
+                ? `Onboarding goal: ${onboardingPreferences.selectedPurposes?.join(', ') || 'Rent'} · ${onboardingPreferences.selectedCategories?.slice(0, 2).join(', ') || 'All Categories'} · Budget up to ₹${Number(onboardingPreferences.maxBudget || 0).toLocaleString('en-IN')}`
+                : 'Save listings while browsing or run the 3-step onboarding wizard to personalize MCDA defaults.'}
+            </p>
+          </div>
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-[#144234]/10 text-[#144234] hover:bg-[#144234]/15 transition-colors inline-flex items-center gap-1.5 shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Customize Onboarding</span>
+            </button>
+          )}
+        </div>
+
+        {savedPropertiesList.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {savedPropertiesList.map((prop) => (
+              <PropertyCard
+                key={prop.id}
+                property={prop}
+                onSelect={(item) => onSelectProperty(item)}
+                isCompared={compareIds.includes(prop.id)}
+                onToggleCompare={onToggleCompare}
+                isSaved={true}
+                onToggleSave={(id) => void toggleSavedProperty(id)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+            No properties bookmarked yet. Click the Bookmark icon on any property card or detail modal to save it here.
           </div>
         )}
       </div>
@@ -736,6 +813,25 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </select>
             </div>
           </div>
+
+          {user.role === 'owner' && (
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 block">
+                Provider Account Classification
+              </label>
+              <select
+                value={providerAccountType}
+                onChange={(e) => setProviderAccountType(e.target.value as ProviderAccountType)}
+                className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+              >
+                <option value="Individual Owner">Individual Owner</option>
+                <option value="Landlord">Landlord</option>
+                <option value="Real-Estate Agent / Broker">Real-Estate Agent / Broker</option>
+                <option value="Builder / Developer">Builder / Developer</option>
+                <option value="PG & Co-Living Operator">PG &amp; Co-Living Operator</option>
+              </select>
+            </div>
+          )}
 
           <div className="space-y-1">
             <label className="font-semibold text-slate-700 block">

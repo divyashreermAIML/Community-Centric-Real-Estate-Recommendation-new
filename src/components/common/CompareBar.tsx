@@ -48,6 +48,16 @@ export const CompareBar: React.FC<CompareBarProps> = ({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {compareProperties.length === 1 && (
+          <span className="hidden sm:inline text-[11px] text-amber-300 font-medium mr-1">
+            Select 1 more property to compare
+          </span>
+        )}
+        {compareProperties.length >= 4 && (
+          <span className="hidden sm:inline text-[11px] text-emerald-300 font-medium mr-1">
+            Max 4 selected
+          </span>
+        )}
         <button
           type="button"
           onClick={onClear}

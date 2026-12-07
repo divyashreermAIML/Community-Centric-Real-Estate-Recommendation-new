@@ -839,8 +839,16 @@ test('Manual Genuine Property Collection, CSV Validation, Moderation, Supabase F
       assert.equal(importFailRes.status, 503);
       assert.ok(String(importFailRes.data.error).includes('Simulated Supabase connection failure'));
 
-      const publicFailRes = await apiRequest('/api/properties');
-      assert.equal(publicFailRes.status, 503);
+      const publicIsolatedRes = await apiRequest('/api/properties');
+      assert.equal(publicIsolatedRes.status, 200);
+      assert.ok(Array.isArray(publicIsolatedRes.data.properties));
+      assert.ok(publicIsolatedRes.data.properties.length >= 11);
+      assert.ok(
+        !publicIsolatedRes.data.properties.some((p: any) =>
+          String(p.id || '').startsWith('GEN-BLR-')
+        ),
+        'Public catalog must isolate genuine failure with empty genuine list (never silent local genuine fallback)'
+      );
     } finally {
       mockState.failSelectMessage = null;
       setGenuineStoreClientOverride({

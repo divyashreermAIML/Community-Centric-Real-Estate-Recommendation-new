@@ -11,19 +11,44 @@ import type {
   RegisterPayload,
   UpdateProfilePayload,
   ChangePasswordPayload,
+  SeekerOnboardingPreferences,
 } from '../types/auth';
+import type { RecommendationPreferences } from '../types/property';
+
+const GUEST_ONBOARDING_KEY = 'creds_guest_onboarding_v1';
+const GUEST_SAVED_KEY = 'creds_guest_saved_ids_v1';
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 interface AuthContextValue {
   user: UserProfile | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   adminInviteConfigured: boolean;
+  onboardingPreferences: SeekerOnboardingPreferences | null;
+  recommendationPreferences: RecommendationPreferences | null;
+  savedPropertyIds: string[];
   authFetch: (url: string, init?: RequestInit) => Promise<Response>;
   login: (payload: LoginPayload) => Promise<{ user?: UserProfile; error?: string }>;
   register: (payload: RegisterPayload) => Promise<{ user?: UserProfile; error?: string }>;
   logout: () => Promise<void>;
   updateProfile: (payload: UpdateProfilePayload) => Promise<{ user?: UserProfile; error?: string }>;
   changePassword: (payload: ChangePasswordPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveOnboardingPreferences: (
+    payload: Partial<SeekerOnboardingPreferences>
+  ) => Promise<{ onboardingPreferences?: SeekerOnboardingPreferences; error?: string }>;
+  saveRecommendationPreferences: (
+    payload: RecommendationPreferences
+  ) => Promise<{ preferences?: RecommendationPreferences; error?: string }>;
+  toggleSavedProperty: (propertyId: string) => Promise<{ savedPropertyIds: string[]; saved: boolean }>;
   refreshSession: () => Promise<void>;
   hasRole: (...roles: UserRole[]) => boolean;
 }
@@ -93,10 +118,19 @@ function readValidSessionStorageToken(): StoredTabSession | null {
   }
 }
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+export const AuthProvider: React.FC<{
+  children: React.ReactNode;
+  initialUser?: UserProfile | null;
+}> = ({ children, initialUser = null }) => {
+  const [user, setUser] = useState<UserProfile | null>(initialUser);
+  const [isLoading, setIsLoading] = useState<boolean>(!initialUser);
   const [adminInviteConfigured, setAdminInviteConfigured] = useState<boolean>(false);
+  const [guestOnboarding, setGuestOnboarding] = useState<SeekerOnboardingPreferences | null>(() =>
+    readLocalJson<SeekerOnboardingPreferences | null>(GUEST_ONBOARDING_KEY, null)
+  );
+  const [guestSavedIds, setGuestSavedIds] = useState<string[]>(() =>
+    readLocalJson<string[]>(GUEST_SAVED_KEY, [])
+  );
 
   // Short-lived tab-scoped sessionStorage fallback token for strict iframe contexts
   // where third-party cookies may be blocked. HTTP-only cookies are still preferred via
@@ -294,6 +328,135 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const saveOnboardingPreferences = async (
+    payload: Partial<SeekerOnboardingPreferences>
+  ): Promise<{ onboardingPreferences?: SeekerOnboardingPreferences; error?: string }> => {
+    const normalized: SeekerOnboardingPreferences = {
+      completed: Boolean(payload.completed),
+      skipped: Boolean(payload.skipped),
+      selectedCategories: Array.isArray(payload.selectedCategories) ? payload.selectedCategories : [],
+      selectedPurposes: Array.isArray(payload.selectedPurposes) ? payload.selectedPurposes : [],
+      minBudget: Math.max(0, Number(payload.minBudget ?? 5000) || 0),
+      maxBudget: Math.max(1000, Number(payload.maxBudget ?? 60000) || 60000),
+      preferredLocalities: Array.isArray(payload.preferredLocalities) ? payload.preferredLocalities : [],
+      preferredBhk: payload.preferredBhk || 'Any',
+      preferredFurnishing: payload.preferredFurnishing || 'Any',
+      preferredAmenities: Array.isArray(payload.preferredAmenities) ? payload.preferredAmenities : [],
+      commutePreference: payload.commutePreference || 'Flexible',
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (!user) {
+      setGuestOnboarding(normalized);
+      try {
+        window.localStorage.setItem(GUEST_ONBOARDING_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore storage errors
+      }
+      return { onboardingPreferences: normalized };
+    }
+
+    try {
+      const res = await authFetch('/api/auth/onboarding', {
+        method: 'PATCH',
+        body: JSON.stringify(normalized),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { error: data.error || 'Failed to save onboarding preferences.' };
+      }
+      if (data.user) {
+        setUser(data.user as UserProfile);
+      }
+      return { onboardingPreferences: data.onboardingPreferences as SeekerOnboardingPreferences };
+    } catch {
+      return { error: 'Network error while saving onboarding preferences.' };
+    }
+  };
+
+  const saveRecommendationPreferences = async (
+    payload: RecommendationPreferences
+  ): Promise<{ preferences?: RecommendationPreferences; error?: string }> => {
+    if (!user) {
+      return {
+        error: 'Sign in required to save preferences to your user account.',
+      };
+    }
+
+    try {
+      const res = await authFetch('/api/auth/recommendation-preferences', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          error:
+            (data && typeof data.error === 'string' && data.error) ||
+            'Failed to save recommendation preferences to your account.',
+        };
+      }
+      if (data.user) {
+        setUser(data.user as UserProfile);
+      } else if (data.recommendationPreferences) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                recommendationPreferences:
+                  data.recommendationPreferences as RecommendationPreferences,
+              }
+            : prev
+        );
+      }
+      return {
+        preferences: (data.recommendationPreferences ||
+          payload) as RecommendationPreferences,
+      };
+    } catch {
+      return {
+        error: 'Network error while saving recommendation preferences. Please try again.',
+      };
+    }
+  };
+
+  const toggleSavedProperty = async (
+    propertyId: string
+  ): Promise<{ savedPropertyIds: string[]; saved: boolean }> => {
+    if (!user) {
+      const exists = guestSavedIds.includes(propertyId);
+      const nextIds = exists
+        ? guestSavedIds.filter((id) => id !== propertyId)
+        : [propertyId, ...guestSavedIds].slice(0, 100);
+      setGuestSavedIds(nextIds);
+      try {
+        window.localStorage.setItem(GUEST_SAVED_KEY, JSON.stringify(nextIds));
+      } catch {
+        // ignore storage errors
+      }
+      return { savedPropertyIds: nextIds, saved: !exists };
+    }
+
+    try {
+      const res = await authFetch('/api/saved-properties/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ propertyId }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.savedPropertyIds)) {
+        setUser((prev) => (prev ? { ...prev, savedPropertyIds: data.savedPropertyIds } : prev));
+        return {
+          savedPropertyIds: data.savedPropertyIds as string[],
+          saved: Boolean(data.saved),
+        };
+      }
+    } catch {
+      // fallback to unchanged list
+    }
+    const fallbackIds = user.savedPropertyIds || [];
+    return { savedPropertyIds: fallbackIds, saved: fallbackIds.includes(propertyId) };
+  };
+
   const hasRole = useCallback(
     (...roles: UserRole[]) => {
       if (!user) return false;
@@ -302,6 +465,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user]
   );
 
+  const onboardingPreferences = user?.onboardingPreferences ?? guestOnboarding;
+  const recommendationPreferences = user?.recommendationPreferences ?? null;
+  const savedPropertyIds = user ? user.savedPropertyIds || [] : guestSavedIds;
+
   return (
     <AuthContext.Provider
       value={{
@@ -309,12 +476,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         isAuthenticated: Boolean(user),
         adminInviteConfigured,
+        onboardingPreferences,
+        recommendationPreferences,
+        savedPropertyIds,
         authFetch,
         login,
         register,
         logout,
         updateProfile,
         changePassword,
+        saveOnboardingPreferences,
+        saveRecommendationPreferences,
+        toggleSavedProperty,
         refreshSession,
         hasRole,
       }}

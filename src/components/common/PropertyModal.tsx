@@ -10,13 +10,13 @@ import {
   Car, 
   Compass, 
   AlertCircle,
-  MessageSquare,
-  Send,
   ShieldCheck,
   Database,
   Clock,
   ExternalLink,
-  Phone
+  Bookmark,
+  Flag,
+  Calculator
 } from 'lucide-react';
 import { 
   resolvePropertyImageUrl, 
@@ -24,14 +24,26 @@ import {
   DEFAULT_FALLBACK_IMAGE 
 } from '../../utils/imageUtils';
 import { useAuth } from '../../context/AuthContext';
-import { submitPropertyEnquiryViaApi } from '../../utils/storage';
+import { submitPropertyEnquiryViaApi, reportPropertyViaApi } from '../../utils/storage';
 import {
   getGenuineConfigurationLabel,
   getPropertySourceInfo,
   isApprovedPublicProperty,
   sanitizeProvenanceUrl,
 } from '../../utils/propertySource';
+import {
+  getDisplayPriceInfo,
+  getPropertyVirtualTour,
+  resolveMarketplaceCategory,
+} from '../../utils/marketplaceHelpers';
+import {
+  getDefaultDepositMultiplierMonths,
+  getPropertyDemoEnrichment,
+  PROVENANCE_STATE_META,
+} from '../../utils/demoEnrichment';
 import { PropertyMlPredictionPanel } from './AiRentalPricePredictionCard';
+import { PanoramaViewer } from '../virtual/PanoramaViewer';
+import { ContactProviderPanel } from './ContactProviderPanel';
 
 interface PropertyModalProps {
   property: Property | null;
@@ -40,6 +52,7 @@ interface PropertyModalProps {
   onToggleCompare?: (id: string) => void;
   suitabilityData?: RecommendationResult | null;
   onOpenMap?: (prop: Property) => void;
+  onOpenIntelligence?: (prop: Property) => void;
 }
 
 export const PropertyModal: React.FC<PropertyModalProps> = ({
@@ -48,37 +61,44 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
   isCompared = false,
   onToggleCompare,
   suitabilityData,
-  onOpenMap
+  onOpenMap,
+  onOpenIntelligence
 }) => {
-  const { user, authFetch } = useAuth();
-  const [enquiryOpen, setEnquiryOpen] = useState(false);
-  const [senderName, setSenderName] = useState('');
-  const [senderEmail, setSenderEmail] = useState('');
-  const [senderPhone, setSenderPhone] = useState('');
-  const [enquiryMsg, setEnquiryMsg] = useState('');
-  const [enquirySending, setEnquirySending] = useState(false);
-  const [enquirySuccess, setEnquirySuccess] = useState<string | null>(null);
-  const [enquiryError, setEnquiryError] = useState<string | null>(null);
+  const { user, isAuthenticated, authFetch, savedPropertyIds, toggleSavedProperty } = useAuth();
+  const [mediaViewTab, setMediaViewTab] = useState<'photo' | 'tour'>('photo');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('Price or availability mismatch');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportSending, setReportSending] = useState(false);
+  const [reportNotice, setReportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [depositMonths, setDepositMonths] = useState<number>(3);
 
   useEffect(() => {
-    setEnquiryOpen(false);
-    setEnquirySuccess(null);
-    setEnquiryError(null);
-    setSenderName(user?.fullName || '');
-    setSenderEmail(user?.email || '');
-    setSenderPhone(user?.phone || '');
-    setEnquiryMsg(
-      property
-        ? `Hi, I am interested in ${property.name} (${property.locality}). Could you share availability and visit timings?`
-        : ''
-    );
-  }, [property?.id, user]);
+    setMediaViewTab('photo');
+    setReportOpen(false);
+    setReportDetails('');
+    setReportNotice(null);
+    if (property) {
+      const derivedDefault =
+        property.rent > 0 && property.deposit > 0
+          ? Math.max(1, Math.min(12, Math.round((property.deposit / property.rent) * 10) / 10))
+          : getDefaultDepositMultiplierMonths(property);
+      setDepositMonths(derivedDefault);
+    }
+  }, [property?.id]);
 
   if (!property) return null;
 
   const isPublishedPublic = isApprovedPublicProperty(property);
   const sourceInfo = getPropertySourceInfo(property);
+  const enrichment = getPropertyDemoEnrichment(property, {
+    depositMultiplierMonths: depositMonths,
+  });
   const configLabel = getGenuineConfigurationLabel(property);
+  const priceInfo = getDisplayPriceInfo(property);
+  const tourInfo = getPropertyVirtualTour(property);
+  const marketplaceCategory = resolveMarketplaceCategory(property);
+  const isSaved = savedPropertyIds.includes(property.id);
   const safeSourceUrl = sanitizeProvenanceUrl(sourceInfo.sourceUrl);
   const formattedUpdatedAt = sourceInfo.lastUpdatedAt
     ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
@@ -95,26 +115,35 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
       })
     : null;
 
-  const handleEnquirySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (enquirySending) return;
-    setEnquirySending(true);
-    setEnquiryError(null);
-    setEnquirySuccess(null);
+  const handlePortalEnquirySubmit = async (payload: {
+    senderName: string;
+    senderEmail: string;
+    senderPhone?: string;
+    message: string;
+  }) => {
+    await submitPropertyEnquiryViaApi(authFetch, property.id, payload);
+  };
 
+  const handleReportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (reportSending) return;
+    setReportNotice(null);
+    setReportSending(true);
     try {
-      await submitPropertyEnquiryViaApi(authFetch, property.id, {
-        senderName,
-        senderEmail,
-        senderPhone,
-        message: enquiryMsg,
+      await reportPropertyViaApi(authFetch, property.id, reportReason, reportDetails.trim());
+      setReportNotice({
+        type: 'ok',
+        text: 'Listing report recorded for moderator review.',
       });
-      setEnquirySuccess('Enquiry sent successfully. The property owner/admin can review it in the portal.');
-      setEnquiryOpen(false);
+      setReportOpen(false);
+      setReportDetails('');
     } catch (err: any) {
-      setEnquiryError(err?.message || 'Unable to submit enquiry.');
+      setReportNotice({
+        type: 'err',
+        text: err?.message || 'Unable to submit report. Sign in to report listings.',
+      });
     } finally {
-      setEnquirySending(false);
+      setReportSending(false);
     }
   };
 
@@ -166,25 +195,75 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
         <div className="overflow-y-auto p-6 space-y-6">
           {/* Main Visual & Key Metrics Header */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-            <div className="relative aspect-4/3 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
-              <img
-                src={resolvePropertyImageUrl(property.imageUrl, property.category)}
-                alt={property.name}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  const target = e.currentTarget;
-                  const catFallback = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
-                  if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
-                    target.src = DEFAULT_FALLBACK_IMAGE;
-                  } else {
-                    target.src = catFallback;
-                  }
-                }}
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute bottom-3 right-3 bg-white/95 text-slate-800 text-xs px-2.5 py-1 rounded shadow-xs font-mono">
-                {property.specs.areaSqFt > 0 ? `${property.specs.areaSqFt} sq.ft` : 'Area not specified'}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setMediaViewTab('photo')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      mediaViewTab === 'photo' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMediaViewTab('tour')}
+                    className={`px-2.5 py-1 rounded-md transition-colors flex items-center gap-1 ${
+                      mediaViewTab === 'tour' ? 'bg-[#144234] text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    <Compass className="w-3 h-3" />
+                    <span>{tourInfo.hasPanorama ? '360° & Gallery' : 'Gallery'}</span>
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500 truncate">{marketplaceCategory}</span>
               </div>
+
+              {mediaViewTab === 'photo' ? (
+                <div className="space-y-1.5">
+                  <div className="relative aspect-4/3 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
+                    <img
+                      src={enrichment.image.imageUrl || resolvePropertyImageUrl(property.imageUrl, property.category)}
+                      alt={property.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        const catFallback =
+                          enrichment.image.fallbackUrl ||
+                          CATEGORY_FALLBACK_IMAGES[property.category] ||
+                          DEFAULT_FALLBACK_IMAGE;
+                        if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                          target.src = DEFAULT_FALLBACK_IMAGE;
+                        } else {
+                          target.src = catFallback;
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute bottom-3 right-3 bg-white/95 text-slate-800 text-xs px-2.5 py-1 rounded shadow-xs font-mono">
+                      {property.specs.areaSqFt > 0 ? `${property.specs.areaSqFt} sq.ft` : 'Area not specified'}
+                    </div>
+                  </div>
+                  <div
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-between gap-2 ${
+                      PROVENANCE_STATE_META[enrichment.image.provenanceState].surfaceClass
+                    }`}
+                  >
+                    <span>{enrichment.image.label}</span>
+                    <span className="text-[10px] font-semibold shrink-0">
+                      {PROVENANCE_STATE_META[enrichment.image.provenanceState].shortLabel}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <PanoramaViewer
+                  tour={tourInfo}
+                  propertyName={property.name}
+                  heightClass="h-64 sm:h-72"
+                />
+              )}
             </div>
 
             <div className="space-y-4">
@@ -202,21 +281,78 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
                 <div className="flex items-baseline justify-between">
                   <div>
-                    <span className="text-[11px] text-slate-500 uppercase tracking-wider block">Monthly Rent</span>
-                    <span className="text-2xl font-bold font-mono tabular-nums text-[#144234]">
-                      ₹{property.rent.toLocaleString('en-IN')}
+                    <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
+                      {priceInfo.transactionType === 'Buy' ? 'Asking Sale Price' : 'Monthly Rent'}
                     </span>
-                    <span className="text-xs text-slate-500 ml-1">/ month</span>
+                    <span className="text-2xl font-bold font-mono tabular-nums text-[#144234]">
+                      {priceInfo.formattedPrimary}
+                    </span>
+                    {priceInfo.transactionType === 'Rent' ? (
+                      <span className="text-xs text-slate-500 ml-1">/ month</span>
+                    ) : (
+                      <span className="text-xs font-mono text-slate-600 ml-2">
+                        ({priceInfo.pricePerSqFtLabel})
+                      </span>
+                    )}
                   </div>
                   <div className="text-right">
-                    <span className="text-[11px] text-slate-500 uppercase tracking-wider block">Security Deposit</span>
+                    <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
+                      Security Deposit
+                    </span>
                     <span className="text-sm font-semibold font-mono tabular-nums text-slate-700">
-                      {sourceInfo.isHistorical || !Number.isFinite(property.deposit) || property.deposit < 0
-                        ? 'Unknown'
-                        : `₹${property.deposit.toLocaleString('en-IN')}`}
+                      {enrichment.deposit.displayValue}
+                    </span>
+                    <span
+                      className={`block text-[10px] font-medium ${
+                        enrichment.deposit.status === 'illustrative_demo'
+                          ? 'text-[#0F2744]'
+                          : enrichment.deposit.status === 'not_available'
+                            ? 'text-amber-800'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {enrichment.deposit.label}
                     </span>
                   </div>
                 </div>
+
+                {enrichment.deposit.isConfigurable && (
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 space-y-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-600 font-medium">
+                        Configure Deposit Multiplier:
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {[2, 3, 5, 6, 10].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setDepositMonths(m)}
+                            className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                              depositMonths === m
+                                ? 'bg-[#144234] text-white border-[#144234] font-semibold'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {m}×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      {enrichment.deposit.assumptionNote}
+                    </p>
+                  </div>
+                )}
+
+                {priceInfo.transactionType === 'Buy' && (
+                  <div className="mt-2 pt-2 border-t border-slate-200/60 text-[11px] text-slate-600 flex items-center justify-between">
+                    <span>Reference Est. Rent:</span>
+                    <span className="font-mono font-medium text-slate-700">
+                      {property.rent > 0 ? `₹${property.rent.toLocaleString('en-IN')}/mo` : 'Not specified'}
+                    </span>
+                  </div>
+                )}
 
                 <div className="mt-3 pt-2.5 border-t border-slate-200/60 grid grid-cols-2 gap-2 text-xs">
                   <div>
@@ -230,8 +366,12 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                     <span className="font-medium text-slate-800">{configLabel}</span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[10px]">Furnishing State</span>
-                    <span className="font-medium text-slate-800">{property.specs.furnishing}</span>
+                    <span className="text-slate-400 block text-[10px]">
+                      {property.specs.plotDimensions ? 'Plot Dimensions' : 'Furnishing State'}
+                    </span>
+                    <span className="font-medium text-slate-800">
+                      {property.specs.plotDimensions || property.specs.furnishing}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -276,6 +416,26 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
                         ({property.nearestHub || 'Local Hub'})
                       </>
                     )}
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2 text-slate-700 pt-1.5 border-t border-slate-100">
+                  <MapPin className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div>
+                      <span className="font-medium">GPS Coordinates: </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900">
+                        {enrichment.coordinates.formattedCoords}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-[11px] font-medium ${
+                        PROVENANCE_STATE_META[enrichment.coordinates.provenanceState].textClass
+                      }`}
+                    >
+                      {enrichment.coordinates.label}
+                    </div>
+                    <p className="text-[10px] text-slate-500">{enrichment.coordinates.precisionNote}</p>
                   </div>
                 </div>
               </div>
@@ -395,210 +555,135 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
 
           {/* Granular Community Living Index Breakdown */}
           <div className="border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h4 className="text-sm font-bold text-slate-900">Community Score Breakdown</h4>
-                <p className="text-xs text-slate-500">
-                  {sourceInfo.communityDataUnknown
-                    ? `Community livability metrics were not included in the source dataset for ${property.locality}.`
-                    : `Aggregated urban livability and safety assessment for ${property.locality}`}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-sm font-bold text-slate-900">Community Livability Score</h4>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                      PROVENANCE_STATE_META[enrichment.community.provenanceState].surfaceClass
+                    }`}
+                  >
+                    {enrichment.community.label}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">{enrichment.community.note}</p>
               </div>
               <div className="text-right">
-                {sourceInfo.communityDataUnknown ? (
+                {sourceInfo.communityDataUnknown || !enrichment.community.available ? (
                   <span className="text-sm font-semibold font-mono text-amber-800">
-                    Unknown
+                    Unavailable
                   </span>
                 ) : (
-                  <>
+                  <div>
                     <span className="text-xl font-bold font-mono tabular-nums text-[#144234]">
-                      {property.communityScore}
+                      {enrichment.community.scoreOutOfTen?.toFixed(1)}
                     </span>
-                    <span className="text-xs text-slate-400">/100</span>
-                  </>
+                    <span className="text-xs text-slate-400">/10</span>
+                    {enrichment.community.scoreOutOfHundred !== null && (
+                      <div className="text-[10px] font-mono text-slate-400">
+                        ({enrichment.community.scoreOutOfHundred}/100 index)
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
 
-            {sourceInfo.communityDataUnknown ? (
+            {sourceInfo.communityDataUnknown || !enrichment.community.available ? (
               <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-lg text-xs text-slate-600">
-                Community safety, walkability, social amenities, civic infrastructure, and acoustic metrics are marked <span className="font-semibold text-slate-800">Unknown</span> rather than assigned synthetic placeholder scores.
+                Community safety, walkability, social amenities, civic infrastructure, and acoustic metrics are marked <span className="font-semibold text-slate-800">Unavailable</span> rather than assigned synthetic placeholder scores.
               </div>
             ) : (
-              <div className="space-y-2 pt-2">
-                {[
-                  { label: 'Safety & Street Lighting', value: property.communityBreakdown.safetyAndLighting, weight: '30%' },
-                  { label: 'Walkability & Transit Access', value: property.communityBreakdown.walkabilityAndTransit, weight: '25%' },
-                  { label: 'Social, Cafes & Dining Options', value: property.communityBreakdown.socialAndDining, weight: '20%' },
-                  { label: 'Civic Infrastructure & Greenery', value: property.communityBreakdown.civicInfrastructure, weight: '15%' },
-                  { label: 'Acoustic Comfort & Cleanliness', value: property.communityBreakdown.noiseAndCleanliness, weight: '10%' }
-                ].map((item, idx) => (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex justify-between text-xs text-slate-600">
-                      <span>{item.label} <span className="text-slate-400 text-[10px]">({item.weight})</span></span>
-                      <span className="font-mono tabular-nums font-semibold text-slate-800">{item.value}/100</span>
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {enrichment.community.rubric.map((item) => (
+                    <div
+                      key={item.criterion}
+                      className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800">{item.criterion}</span>
+                        <span className="font-mono tabular-nums font-bold text-[#144234]">
+                          {item.scoreOutOf25Tenths.toFixed(1)} / {item.maxPoints.toFixed(1)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-snug">{item.rationale}</p>
                     </div>
-                    <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                      <div 
-                        className="bg-[#144234] h-full rounded-full transition-all duration-300"
-                        style={{ width: `${item.value}%` }}
-                      />
+                  ))}
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  {[
+                    { label: 'Safety & Street Lighting', value: property.communityBreakdown.safetyAndLighting, weight: '30%' },
+                    { label: 'Walkability & Transit Access', value: property.communityBreakdown.walkabilityAndTransit, weight: '25%' },
+                    { label: 'Social, Cafes & Dining Options', value: property.communityBreakdown.socialAndDining, weight: '20%' },
+                    { label: 'Civic Infrastructure & Greenery', value: property.communityBreakdown.civicInfrastructure, weight: '15%' },
+                    { label: 'Acoustic Comfort & Cleanliness', value: property.communityBreakdown.noiseAndCleanliness, weight: '10%' }
+                  ].map((item, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex justify-between text-xs text-slate-600">
+                        <span>{item.label} <span className="text-slate-400 text-[10px]">({item.weight})</span></span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-800">{item.value}/100</span>
+                      </div>
+                      <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                        <div 
+                          className="bg-[#144234] h-full rounded-full transition-all duration-300"
+                          style={{ width: `${item.value}%` }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
           </div>
 
           {/* Amenities Complete Checklist */}
-          <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Available Amenities & Provisions</h4>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              {property.amenities.map((amenity, idx) => (
-                <div key={idx} className="flex items-center gap-2 p-2 bg-slate-50 rounded-lg border border-slate-200/60 text-slate-700">
-                  <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-                  <span className="truncate">{amenity}</span>
-                </div>
-              ))}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Available Amenities & Provisions
+              </h4>
+              <span
+                className={`text-[11px] font-semibold ${
+                  PROVENANCE_STATE_META[enrichment.amenities.provenanceState].textClass
+                }`}
+              >
+                {enrichment.amenities.label}
+              </span>
             </div>
+            {enrichment.amenities.available ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  {enrichment.amenities.amenities.map((amenity, idx) => (
+                    <div key={idx} className="flex items-center gap-2 p-2 bg-slate-50 rounded-lg border border-slate-200/60 text-slate-700">
+                      <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                      <span className="truncate">{amenity}</span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500">{enrichment.amenities.note}</p>
+              </>
+            ) : (
+              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg text-xs text-amber-900">
+                {enrichment.amenities.note}
+              </div>
+            )}
           </div>
 
-          {/* Verified Source Link & Consented Contact for Genuine Manual Imports vs Standard Enquiry Form */}
-          {isPublishedPublic && sourceInfo.isGenuineManualImport ? (
-            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <Phone className="w-4 h-4 text-[#144234]" />
-                    <span>Original Listing Source & Consented Contact</span>
-                  </h4>
-                  <p className="text-slate-500 mt-0.5">
-                    Contact the original provider directly to confirm live room/unit availability before visiting.
-                  </p>
-                </div>
-                {safeSourceUrl && (
-                  <a
-                    href={safeSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-2 text-xs font-semibold bg-[#144234] hover:bg-[#1B5441] text-white rounded-lg transition-colors inline-flex items-center gap-1.5"
-                  >
-                    <span>Open Original Source</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/70">
-                <div>
-                  <span className="text-slate-500">Collected Source: </span>
-                  <span className="font-semibold text-slate-800">{sourceInfo.sourceName}</span>
-                </div>
-                <div>
-                  <span className="text-slate-500">Provider Contact: </span>
-                  {sourceInfo.consentedContact ? (
-                    <span className="font-mono font-semibold text-[#144234]">
-                      {sourceInfo.consentedContact} (Consent Granted)
-                    </span>
-                  ) : (
-                    <span className="text-amber-800 font-medium">
-                      Withheld — explicit contact consent not granted
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : isPublishedPublic && (
-            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <MessageSquare className="w-4 h-4 text-[#144234]" />
-                    <span>Property Enquiry & Visit Request</span>
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    Send an enquiry directly to the property manager or owner portal
-                  </p>
-                </div>
-                {!enquiryOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setEnquiryOpen(true)}
-                    className="px-3.5 py-2 text-xs font-semibold bg-[#144234] hover:bg-[#1B5441] text-white rounded-lg transition-colors flex items-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Send Enquiry</span>
-                  </button>
-                )}
-              </div>
-
-              {enquirySuccess && (
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-medium">
-                  {enquirySuccess}
-                </div>
-              )}
-
-              {enquiryError && (
-                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-medium">
-                  {enquiryError}
-                </div>
-              )}
-
-              {enquiryOpen && (
-                <form onSubmit={handleEnquirySubmit} className="space-y-3 pt-2 border-t border-slate-200/80 text-xs">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      value={senderName}
-                      onChange={(e) => setSenderName(e.target.value)}
-                      placeholder="Your Full Name *"
-                      className="p-2 rounded-lg border border-slate-300 bg-white"
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={senderEmail}
-                      onChange={(e) => setSenderEmail(e.target.value)}
-                      placeholder="Your Email *"
-                      className="p-2 rounded-lg border border-slate-300 bg-white"
-                    />
-                    <input
-                      type="text"
-                      value={senderPhone}
-                      onChange={(e) => setSenderPhone(e.target.value)}
-                      placeholder="Phone (Optional)"
-                      className="p-2 rounded-lg border border-slate-300 bg-white"
-                    />
-                  </div>
-                  <textarea
-                    rows={2}
-                    required
-                    value={enquiryMsg}
-                    onChange={(e) => setEnquiryMsg(e.target.value)}
-                    placeholder="Questions about move-in date, room availability, or house rules..."
-                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEnquiryOpen(false)}
-                      className="px-3 py-1.5 text-slate-600 hover:bg-slate-200/60 rounded-lg"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={enquirySending}
-                      className="px-4 py-1.5 bg-[#144234] hover:bg-[#1B5441] disabled:opacity-60 text-white font-semibold rounded-lg flex items-center gap-1.5"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{enquirySending ? 'Sending...' : 'Submit Enquiry'}</span>
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          )}
+          {/* Contact Property Provider / Historical Point of Contact / Authorized Source Section */}
+          <ContactProviderPanel
+            property={property}
+            prefillVisitorName={user?.fullName || ''}
+            prefillVisitorEmail={user?.email || ''}
+            prefillVisitorPhone={user?.phone || ''}
+            onSubmitPortalEnquiry={
+              !sourceInfo.isSample && !sourceInfo.isHistorical && isPublishedPublic
+                ? handlePortalEnquirySubmit
+                : undefined
+            }
+          />
 
           {/* Data Provenance & Verification Metadata */}
           <div
@@ -696,11 +781,102 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
               {sourceInfo.verificationNotes ? ` Notes: ${sourceInfo.verificationNotes}` : ''}
             </p>
           </div>
+
+          {/* Listing Moderation Report Box */}
+          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
+                <Flag className="w-3.5 h-3.5 text-slate-500" />
+                <span>Flag incorrect pricing, availability, or misleading listing details</span>
+              </div>
+              {!reportOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      setReportNotice({
+                        type: 'err',
+                        text: 'Sign in with your CivicRealms account to submit a listing moderation report.',
+                      });
+                      return;
+                    }
+                    setReportOpen(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Report Listing
+                </button>
+              )}
+            </div>
+            {reportNotice && (
+              <div
+                className={`p-2 rounded-lg border text-[11px] font-medium ${
+                  reportNotice.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {reportNotice.text}
+              </div>
+            )}
+            {reportOpen && (
+              <form onSubmit={handleReportSubmit} className="space-y-2 pt-1 border-t border-slate-200/80">
+                <select
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs"
+                >
+                  <option value="Price or availability mismatch">Price or availability mismatch</option>
+                  <option value="Incorrect locality or coordinates">Incorrect locality or coordinates</option>
+                  <option value="Duplicate or misleading sample label">Duplicate or misleading media</option>
+                  <option value="Amenities inaccurate">Amenities listed are inaccurate</option>
+                </select>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={5}
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                  placeholder="Describe the discrepancy briefly for admin moderators..."
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen(false)}
+                    className="px-3 py-1 text-slate-600 hover:bg-slate-200/60 rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reportSending}
+                    className="px-3.5 py-1.5 bg-slate-900 text-white font-semibold rounded-lg disabled:opacity-60"
+                  >
+                    {reportSending ? 'Submitting...' : 'Submit Report'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
 
         {/* Footer Actions */}
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void toggleSavedProperty(property.id)}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 border ${
+                isSaved
+                  ? 'bg-emerald-50 text-[#144234] border-[#144234]/40'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-[#144234]' : ''}`} />
+              <span>{isSaved ? 'Saved' : 'Save'}</span>
+            </button>
+
             {onToggleCompare && (
               <button
                 type="button"
@@ -727,6 +903,20 @@ export const PropertyModal: React.FC<PropertyModalProps> = ({
               >
                 <MapPin className="w-4 h-4 text-[#144234]" />
                 <span>View on Map</span>
+              </button>
+            )}
+
+            {onOpenIntelligence && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenIntelligence(property);
+                }}
+                className="px-3 py-2 text-xs font-semibold bg-[#0F2744] text-white hover:bg-[#173a63] rounded-lg transition-colors flex items-center gap-1.5"
+              >
+                <Calculator className="w-4 h-4" />
+                <span>Intelligence & ROI</span>
               </button>
             )}
           </div>

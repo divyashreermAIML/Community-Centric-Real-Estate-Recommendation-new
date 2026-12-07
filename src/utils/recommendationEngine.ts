@@ -1,4 +1,5 @@
 import type {
+  ExplainableSummary,
   HybridMlValuation,
   PreferredBhkOption,
   PreferredFurnishingOption,
@@ -20,9 +21,15 @@ import {
 import {
   amenityMatchesTerm,
   arePropertyAmenitiesUnknown,
+  normalizeLocalityName,
   normalizePropertyCategory,
-  propertyMatchesLocality,
+  propertyMatchesLocalityStrict,
 } from './amenities.ts';
+import {
+  formatInrCompact,
+  resolveMarketplaceCategory,
+  resolveTransactionType,
+} from './marketplaceHelpers.ts';
 
 /**
  * Multi-Criteria Decision Analysis (MCDA) Rule-Based Recommendation Engine
@@ -206,11 +213,20 @@ export function matchesFurnishingPreference(
   return normalizePropertyFurnishing(property.specs?.furnishing) === preferredFurnishing;
 }
 
-export function getPropertyUnknownFlags(property: Property) {
+export function getPropertyUnknownFlags(
+  property: Property,
+  transactionContext?: 'Rent' | 'Buy' | 'All'
+) {
   const isHistorical = isHistoricalDatasetProperty(property);
   const historicalMeta = property.specs?.historicalDataset;
 
-  const budgetUnknown = !Number.isFinite(property.rent) || property.rent <= 0;
+  const isBuyContext =
+    transactionContext === 'Buy' || resolveTransactionType(property) === 'Buy';
+  const effectiveAmount =
+    isBuyContext && Number(property.specs?.salePriceInr) > 0
+      ? Number(property.specs!.salePriceInr)
+      : property.rent;
+  const budgetUnknown = !Number.isFinite(effectiveAmount) || effectiveAmount <= 0;
 
   const hasValidCoords =
     Array.isArray(property.coordinates) &&
@@ -265,7 +281,15 @@ export const computeHybridMlValuation = (
   property: Property,
   mlPrediction?: RentPredictionResult | null
 ): HybridMlValuation | undefined => {
-  if (!mlPrediction || isHistoricalDatasetProperty(property)) {
+  const txType = resolveTransactionType(property);
+  const mktCat = resolveMarketplaceCategory(property);
+  if (
+    !mlPrediction ||
+    isHistoricalDatasetProperty(property) ||
+    txType === 'Buy' ||
+    mktCat === 'Plots & Land' ||
+    mktCat === 'Industrial Properties'
+  ) {
     return undefined;
   }
 
@@ -340,7 +364,17 @@ export const calculatePropertySuitability = (
     Math.max(0, Number.isFinite(prefs.minBudget) ? prefs.minBudget : 0)
   );
 
-  const flags = getPropertyUnknownFlags(property);
+  const propertyTx = resolveTransactionType(property);
+  const propertyMktCat = resolveMarketplaceCategory(property);
+  const isBuyMode = prefs.preferredTransactionType === 'Buy' || propertyTx === 'Buy';
+  const effectiveAmount =
+    isBuyMode && Number(property.specs?.salePriceInr) > 0
+      ? Number(property.specs!.salePriceInr)
+      : property.rent;
+  const budgetUnitSuffix = isBuyMode && Number(property.specs?.salePriceInr) > 0 ? '' : '/mo';
+  const budgetMetricNoun = isBuyMode && Number(property.specs?.salePriceInr) > 0 ? 'Asking price' : 'Rent';
+
+  const flags = getPropertyUnknownFlags(property, prefs.preferredTransactionType);
   const sourceInfo = getPropertySourceInfo(property);
 
   const { ratios, percentages } = normalizeMcdaWeights(prefs.weights, {
@@ -359,33 +393,48 @@ export const calculatePropertySuitability = (
   let budgetExcessPercent = 0;
 
   if (flags.budgetUnknown) {
-    budgetExplanation = 'Monthly rent is unknown (unavailable in source dataset; excluded from weighting).';
-  } else if (property.rent <= safeMaxBudget && property.rent >= safeMinBudget) {
+    budgetExplanation = `${budgetMetricNoun} is unknown (unavailable in source dataset; excluded from weighting).`;
+  } else if (effectiveAmount <= safeMaxBudget && effectiveAmount >= safeMinBudget) {
     budgetStatus = 'within_budget';
     const budgetSpan = safeMaxBudget - safeMinBudget;
-    const headroomRatio = budgetSpan > 0 ? (safeMaxBudget - property.rent) / budgetSpan : 0.5;
+    const headroomRatio = budgetSpan > 0 ? (safeMaxBudget - effectiveAmount) / budgetSpan : 0.5;
     budgetScore = Math.min(100, Math.max(0, Math.round(85 + headroomRatio * 15)));
-    const savings = safeMaxBudget - property.rent;
-    budgetExplanation = `Rent ₹${property.rent.toLocaleString('en-IN')}/mo is within budget ceiling (₹${savings.toLocaleString('en-IN')} headroom).`;
-  } else if (property.rent > safeMaxBudget) {
+    const savings = safeMaxBudget - effectiveAmount;
+    budgetExplanation = `${budgetMetricNoun} ${formatInrCompact(effectiveAmount)}${budgetUnitSuffix} is within budget ceiling (${formatInrCompact(savings)} headroom).`;
+  } else if (effectiveAmount > safeMaxBudget) {
     budgetStatus = 'over_budget';
-    budgetExcessAmount = property.rent - safeMaxBudget;
+    budgetExcessAmount = effectiveAmount - safeMaxBudget;
     budgetExcessPercent = (budgetExcessAmount / safeMaxBudget) * 100;
     budgetScore = Math.min(100, Math.max(0, Math.round(100 - budgetExcessPercent * 2.2)));
     budgetExplanation = `Exceeds max budget by ₹${budgetExcessAmount.toLocaleString('en-IN')} (+${budgetExcessPercent.toFixed(1)}%). Ineligible as an exact match.`;
   } else {
     budgetStatus = 'below_min_budget';
     budgetScore = 88;
-    budgetExplanation = `Rent ₹${property.rent.toLocaleString('en-IN')}/mo is below target minimum ₹${safeMinBudget.toLocaleString('en-IN')} (still within ceiling).`;
+    budgetExplanation = `${budgetMetricNoun} ${formatInrCompact(effectiveAmount)}${budgetUnitSuffix} is below target minimum ₹${safeMinBudget.toLocaleString('en-IN')} (still within ceiling).`;
   }
 
-  // 2. LOCATION PROXIMITY & LOCALITY MATCH
+  // 2. LOCATION PROXIMITY & STRICT LOCALITY MATCH
   let locationScore: number | null = null;
   let locationExplanation = '';
 
+  const normalizedTargetLocality = normalizeLocalityName(prefs.targetLocality || 'All Localities');
+  const hasTargetLocality = Boolean(
+    normalizedTargetLocality && normalizedTargetLocality !== 'All Localities'
+  );
   const isTargetLocality =
-    prefs.targetLocality === 'All Localities' ||
-    propertyMatchesLocality(property, prefs.targetLocality);
+    !hasTargetLocality || propertyMatchesLocalityStrict(property, normalizedTargetLocality);
+
+  const normalizedTargetCat =
+    prefs.preferredCategory !== 'All'
+      ? normalizePropertyCategory(prefs.preferredCategory) || prefs.preferredCategory
+      : 'All';
+  const categoryMatch =
+    (normalizedTargetCat === 'All' ||
+      (normalizePropertyCategory(property.category) || property.category) ===
+        normalizedTargetCat) &&
+    (!prefs.preferredMarketplaceCategory ||
+      prefs.preferredMarketplaceCategory === 'All' ||
+      propertyMktCat === prefs.preferredMarketplaceCategory);
 
   if (flags.locationUnknown) {
     locationExplanation = `Coordinates and distance to hub are unknown for ${property.locality}; excluded from scoring (not treated as 0).`;
@@ -401,12 +450,12 @@ export const calculatePropertySuitability = (
       locationScore = Math.max(10, Math.round(75 - excessDistRatio * 50));
     }
 
-    if (isTargetLocality && prefs.targetLocality !== 'All Localities') {
+    if (isTargetLocality && hasTargetLocality) {
       locationScore = Math.min(100, locationScore + 10);
       locationExplanation = `Direct match in ${property.locality} (${property.distance} km from ${property.nearestHub}).`;
-    } else if (prefs.targetLocality !== 'All Localities') {
+    } else if (hasTargetLocality) {
       locationScore = Math.max(15, locationScore - 15);
-      locationExplanation = `Located in ${property.locality} instead of preferred ${prefs.targetLocality} (${property.distance} km to hub).`;
+      locationExplanation = `Located in ${property.locality} instead of preferred ${normalizedTargetLocality} (${property.distance} km to hub).`;
     } else {
       locationExplanation = `Proximity: ${property.distance} km from ${property.nearestHub} (Target ceiling: ${prefs.maxDistanceKm} km).`;
     }
@@ -546,6 +595,7 @@ export const calculatePropertySuitability = (
   const extractedBhkForBench = extractPropertyBhk(property);
   const currentMarketComparison =
     !flags.isHistorical &&
+    propertyTx === 'Rent' &&
     property.category === 'Residential' &&
     currentMarketBenchmarks &&
     currentMarketBenchmarks.length > 0 &&
@@ -602,7 +652,10 @@ export const calculatePropertySuitability = (
   };
 
   // STRUCTURED ELIGIBILITY & EXPLANATION METADATA
-  const preferredBhk: PreferredBhkOption = prefs.preferredBhk ?? 'Any';
+  const preferredBhk: PreferredBhkOption =
+    prefs.preferredCategory === 'Student PG' || prefs.preferredCategory === 'Commercial'
+      ? 'Any'
+      : (prefs.preferredBhk ?? 'Any');
   const preferredFurnishing: PreferredFurnishingOption = prefs.preferredFurnishing ?? 'Any';
   const extractedBhk = extractPropertyBhk(property);
   const bhkMatch = matchesBhkPreference(property, preferredBhk);
@@ -614,13 +667,15 @@ export const calculatePropertySuitability = (
     minCommunity <= 0 ? true : !flags.communityUnknown && (communityScore ?? 0) >= minCommunity;
 
   const propertyTypeLabel =
-    property.category === 'Student PG'
-      ? `Student PG · ${property.specs?.pgRoomSharing || property.specs?.occupancyOrType || 'PG Room'}`
-      : property.specs?.residentialBhk
-        ? `Residential · ${property.specs.residentialBhk}`
-        : extractedBhk !== null
-          ? `${property.category} · ${extractedBhk} BHK`
-          : `${property.category} · ${property.specs?.occupancyOrType || 'Standard'}`;
+    propertyTx === 'Buy'
+      ? `Buy · ${propertyMktCat}`
+      : property.category === 'Student PG'
+        ? `Student PG · ${property.specs?.pgRoomSharing || property.specs?.occupancyOrType || 'PG Room'}`
+        : property.specs?.residentialBhk
+          ? `Residential · ${property.specs.residentialBhk}`
+          : extractedBhk !== null
+            ? `${property.category} · ${extractedBhk} BHK`
+            : `${property.category} · ${property.specs?.occupancyOrType || 'Standard'}`;
 
   const unknownFactors: string[] = [];
   if (flags.budgetUnknown) unknownFactors.push('Monthly rent unavailable');
@@ -638,6 +693,20 @@ export const calculatePropertySuitability = (
   if (!flags.communityUnknown) evaluatedFactors.push('community');
 
   const mismatchReasons: string[] = [];
+  if (!isTargetLocality && hasTargetLocality) {
+    mismatchReasons.push(
+      `Locality is ${property.locality} (requested ${normalizedTargetLocality})`
+    );
+  }
+  if (!categoryMatch) {
+    const requestedCatLabel =
+      prefs.preferredMarketplaceCategory && prefs.preferredMarketplaceCategory !== 'All'
+        ? prefs.preferredMarketplaceCategory
+        : prefs.preferredCategory;
+    mismatchReasons.push(
+      `Category is ${property.category} (${propertyMktCat}; requested ${requestedCatLabel})`
+    );
+  }
   if (flags.budgetUnknown) {
     mismatchReasons.push('Monthly rent unavailable');
   } else if (budgetStatus === 'over_budget') {
@@ -671,7 +740,7 @@ export const calculatePropertySuitability = (
   } else {
     if (budgetStatus === 'within_budget') {
       rankingReasons.push(
-        `Within ₹${safeMaxBudget.toLocaleString('en-IN')} ceiling (₹${(safeMaxBudget - property.rent).toLocaleString('en-IN')} monthly buffer).`
+        `Within ${formatInrCompact(safeMaxBudget)} ceiling (${formatInrCompact(Math.max(0, safeMaxBudget - effectiveAmount))} headroom).`
       );
     } else if (budgetStatus === 'below_min_budget') {
       rankingReasons.push(`Affordable option within max ceiling (below ₹${safeMinBudget.toLocaleString('en-IN')} target floor).`);
@@ -768,12 +837,67 @@ export const calculatePropertySuitability = (
     if (highlights.length === 0) highlights.push('Evaluated Multi-Criteria Profile');
   }
 
+  const tradeOffs: string[] = [...mismatchReasons];
+  if (!flags.transportUnknown && (transportScore ?? 100) < 70) {
+    tradeOffs.push(
+      `Limited direct metro access (${property.transport.distanceToMetroKm} km to ${property.transport.nearestMetroStation}).`
+    );
+  }
+  if (!flags.locationUnknown && (locationScore ?? 100) < 70) {
+    tradeOffs.push(`Greater commute distance (${property.distance} km to ${property.nearestHub}).`);
+  }
+  if (missingAmenities.length > 0) {
+    tradeOffs.push(`Missing requested amenities: ${missingAmenities.join(', ')}.`);
+  }
+  if (unknownFactors.length > 0) {
+    tradeOffs.push(`Unavailable source fields: ${unknownFactors.join(', ')}.`);
+  }
+
+  const confidenceLevel: ExplainableSummary['confidenceLevel'] =
+    unknownFactors.length >= 2
+      ? 'Partial Data'
+      : sourceInfo.isVerifiedListing && unknownFactors.length === 0
+        ? 'High'
+        : 'Moderate';
+
+  const confidenceReason =
+    unknownFactors.length >= 2
+      ? `${evaluatedFactors.length} of 5 MCDA criteria evaluated; ${unknownFactors.length} unavailable factors were excluded rather than imputed.`
+      : sourceInfo.isSample
+        ? `All ${evaluatedFactors.length} criteria evaluated on academic sample record (community metric is illustrative, not independently field-verified).`
+        : `All ${evaluatedFactors.length} criteria evaluated with active listing provenance.`;
+
+  const dataFreshnessLabel = flags.isHistorical
+    ? 'Historical Archive (Apr–Jul 2022)'
+    : sourceInfo.isGenuineManualImport
+      ? sourceInfo.availabilityInfo.shortBadgeLabel
+      : sourceInfo.isSample
+        ? 'Sample Demo Record (Non-Live)'
+        : 'Active / Admin-Reviewed Record';
+
+  const methodologyNote =
+    propertyTx === 'Buy' || property.category !== 'Residential'
+      ? 'Rule-based Weighted MCDA (SAW) model. The 2022 Residential Rental Random Forest baseline is NOT applied as a sale or non-residential valuation.'
+      : 'Deterministic Weighted MCDA (SAW) model with bounded ±2.5 pt 2022 Residential Rental Random Forest fairness reference — rule-based scoring, not an opaque ML black box.';
+
+  const narrative = `${property.name} (${propertyTypeLabel}) in ${property.locality} scores ${totalSuitability.toFixed(1)}/100 via transparent ${evaluatedFactors.length}-factor MCDA at ${formatInrCompact(effectiveAmount)}${budgetUnitSuffix}.`;
+
+  const explainableSummary: ExplainableSummary = {
+    narrative,
+    confidenceLevel,
+    confidenceReason,
+    dataFreshnessLabel,
+    methodologyNote,
+    tradeOffs,
+  };
+
   return {
     property,
     suitabilityScore: totalSuitability,
     mcdaBaseScore,
     mlValuation,
     currentMarketComparison,
+    explainableSummary,
     rank: 0,
     matchType,
     budgetStatus,
@@ -784,6 +908,8 @@ export const calculatePropertySuitability = (
     bhkMatch,
     furnishingMatch,
     communityThresholdMet,
+    localityMatch: isTargetLocality,
+    categoryMatch,
     communityDataStatus,
     communityStatusLabel,
     unknownFactors,
@@ -804,11 +930,15 @@ export const calculatePropertySuitability = (
 export interface RecommendationEvaluation {
   exactMatches: RecommendationResult[];
   nearbyAlternatives: RecommendationResult[];
+  relaxedAlternatives: RecommendationResult[];
   hasExactMatches: boolean;
   emptyReason: string | null;
   alternativesMessage: string | null;
+  relaxedSummary: string | null;
   totalPublicEvaluated: number;
   excludedStats: {
+    localityExcludedCount: number;
+    categoryExcludedCount: number;
     overBudgetCount: number;
     farOverBudgetCount: number;
     bhkMismatchCount: number;
@@ -824,8 +954,9 @@ export interface EvaluateRecommendationsOptions {
 }
 
 /**
- * Evaluates all public properties against strict eligibility rules (maxBudget, BHK, furnishing,
- * minCommunityScore) and returns exact matches plus clearly labelled nearby alternatives when needed.
+ * Evaluates all public properties against strict eligibility rules (locality, category,
+ * maxBudget, BHK, furnishing, minCommunityScore) BEFORE ranking exact matches, and returns
+ * exact matches plus clearly labelled nearby over-budget or explicitly relaxed alternatives.
  */
 export const evaluateRecommendations = (
   properties: Property[],
@@ -836,22 +967,65 @@ export const evaluateRecommendations = (
     1,
     Number.isFinite(prefs.maxBudget) ? prefs.maxBudget : 60000
   );
-  const preferredBhk: PreferredBhkOption = prefs.preferredBhk ?? 'Any';
+  const preferredBhk: PreferredBhkOption =
+    prefs.preferredCategory === 'Student PG' || prefs.preferredCategory === 'Commercial'
+      ? 'Any'
+      : (prefs.preferredBhk ?? 'Any');
   const preferredFurnishing: PreferredFurnishingOption = prefs.preferredFurnishing ?? 'Any';
   const minCommunity = Math.max(0, Number(prefs.minCommunityScore) || 0);
 
+  const normalizedTargetLocality = normalizeLocalityName(prefs.targetLocality || 'All Localities');
+  const hasTargetLocality = Boolean(
+    normalizedTargetLocality && normalizedTargetLocality !== 'All Localities'
+  );
+  const targetCategory =
+    prefs.preferredCategory !== 'All'
+      ? normalizePropertyCategory(prefs.preferredCategory) || prefs.preferredCategory
+      : 'All';
+  const targetMarketplaceCategory =
+    prefs.preferredMarketplaceCategory && prefs.preferredMarketplaceCategory !== 'All'
+      ? prefs.preferredMarketplaceCategory
+      : 'All';
+
+  const strictLocality = prefs.strictLocality !== false;
+  const strictCategory = prefs.strictCategory !== false;
+  const strictBudget = prefs.strictBudget !== false;
+
   // 1. Public recommendation engine must ONLY evaluate approved, published, non-private, non-historical listings
-  let candidateProperties = properties.filter(
+  const publicApprovedProperties = properties.filter(
     (p) => isApprovedPublicProperty(p) && !isHistoricalDatasetProperty(p)
   );
-  if (prefs.preferredCategory !== 'All') {
-    const targetCat = normalizePropertyCategory(prefs.preferredCategory) || prefs.preferredCategory;
-    candidateProperties = candidateProperties.filter(
-      (p) => (normalizePropertyCategory(p.category) || p.category) === targetCat
-    );
-  }
 
-  // 2. Score every candidate property deterministically (plus optional bounded ML price-fairness signal)
+  // 2. Pre-ranking filtering: transaction intent -> category/segment -> strict normalized locality
+  const txFilteredProperties =
+    prefs.preferredTransactionType && prefs.preferredTransactionType !== 'All'
+      ? publicApprovedProperties.filter(
+          (p) => resolveTransactionType(p) === prefs.preferredTransactionType
+        )
+      : publicApprovedProperties;
+
+  const categoryMatchedProperties = txFilteredProperties.filter((p) => {
+    if (targetCategory !== 'All') {
+      const propCat = normalizePropertyCategory(p.category) || p.category;
+      if (propCat !== targetCategory) return false;
+    }
+    if (targetMarketplaceCategory !== 'All') {
+      if (resolveMarketplaceCategory(p) !== targetMarketplaceCategory) return false;
+    }
+    return true;
+  });
+
+  const categoryExcludedCount = txFilteredProperties.length - categoryMatchedProperties.length;
+
+  const candidateProperties = hasTargetLocality
+    ? categoryMatchedProperties.filter((p) =>
+        propertyMatchesLocalityStrict(p, normalizedTargetLocality)
+      )
+    : categoryMatchedProperties;
+
+  const localityExcludedCount = categoryMatchedProperties.length - candidateProperties.length;
+
+  // 3. Score strictly eligible category + locality candidates deterministically
   const scoredAll = candidateProperties.map((prop) =>
     calculatePropertySuitability(
       prop,
@@ -875,8 +1049,14 @@ export const evaluateRecommendations = (
     const withinBudget =
       item.budgetStatus === 'within_budget' || item.budgetStatus === 'below_min_budget';
     const isOverBudget = item.budgetStatus === 'over_budget';
+    const isBuyItem =
+      prefs.preferredTransactionType === 'Buy' || resolveTransactionType(item.property) === 'Buy';
+    const effectiveCompareAmount =
+      isBuyItem && Number(item.property.specs?.salePriceInr) > 0
+        ? Number(item.property.specs!.salePriceInr)
+        : item.property.rent;
     const isNearbyOverBudget =
-      isOverBudget && item.property.rent <= safeMaxBudget * NEARBY_OVER_BUDGET_MULTIPLIER;
+      isOverBudget && effectiveCompareAmount <= safeMaxBudget * NEARBY_OVER_BUDGET_MULTIPLIER;
 
     if (isOverBudget) {
       overBudgetCount += 1;
@@ -895,13 +1075,16 @@ export const evaluateRecommendations = (
 
     if (
       withinBudget &&
+      item.localityMatch !== false &&
+      item.categoryMatch !== false &&
       item.bhkMatch &&
       item.furnishingMatch &&
       item.communityThresholdMet
     ) {
       exactPool.push({ ...item, matchType: 'exact' });
     } else {
-      // Over-budget alternatives must strictly obey BHK, furnishing, and minCommunityScore filters
+      // Over-budget alternatives must strictly obey locality, category, BHK, furnishing, and minCommunityScore
+      if (item.localityMatch === false || item.categoryMatch === false) continue;
       if (!item.bhkMatch) continue;
       if (!item.furnishingMatch) continue;
       if (!item.communityThresholdMet) continue;
@@ -938,15 +1121,130 @@ export const evaluateRecommendations = (
         }))
       : [];
 
+  // 4. Optional explicitly-requested relaxed alternatives (ONLY when strict toggle is unchecked AND 0 exact matches)
+  let relaxedAlternatives: RecommendationResult[] = [];
+  let relaxedSummary: string | null = null;
+  const anyConstraintRelaxed = !strictLocality || !strictCategory || !strictBudget;
+
+  if (exactMatches.length === 0 && anyConstraintRelaxed) {
+    const nearbyIds = new Set(nearbyAlternatives.map((item) => item.property.id));
+    const relaxedLabelsApplied = new Set<string>();
+    const relaxedCandidates: RecommendationResult[] = [];
+
+    for (const prop of txFilteredProperties) {
+      if (nearbyIds.has(prop.id)) continue;
+
+      const matchesLocality =
+        !hasTargetLocality || propertyMatchesLocalityStrict(prop, normalizedTargetLocality);
+      const propCategory = normalizePropertyCategory(prop.category) || prop.category;
+      const matchesMainCategory = targetCategory === 'All' || propCategory === targetCategory;
+      const matchesMarketplace =
+        targetMarketplaceCategory === 'All' ||
+        resolveMarketplaceCategory(prop) === targetMarketplaceCategory;
+      const matchesCat = matchesMainCategory && matchesMarketplace;
+
+      if (strictLocality && !matchesLocality) continue;
+      if (strictCategory && !matchesCat) continue;
+
+      const scored = calculatePropertySuitability(
+        prop,
+        prefs,
+        options?.mlPredictionsById?.[prop.id],
+        options?.currentMarketBenchmarks
+      );
+
+      if (scored.budgetStatus === 'unknown') continue;
+      const isOverBudget = scored.budgetStatus === 'over_budget';
+      if (strictBudget && isOverBudget) continue;
+
+      // Preserve BHK (when category matched), furnishing, and community score filters cleanly
+      if (matchesMainCategory && !scored.bhkMatch) continue;
+      if (!scored.furnishingMatch) continue;
+      if (!scored.communityThresholdMet) continue;
+
+      const relaxedConstraints: string[] = [];
+      if (!matchesLocality && hasTargetLocality) {
+        relaxedConstraints.push(
+          `Locality relaxed: located in ${prop.locality} instead of ${normalizedTargetLocality}`
+        );
+        relaxedLabelsApplied.add(`Locality (${normalizedTargetLocality})`);
+      }
+      if (!matchesCat) {
+        const requestedLabel =
+          targetMarketplaceCategory !== 'All'
+            ? targetMarketplaceCategory
+            : prefs.preferredCategory;
+        relaxedConstraints.push(
+          `Category relaxed: ${prop.category} (${resolveMarketplaceCategory(prop)}) instead of ${requestedLabel}`
+        );
+        relaxedLabelsApplied.add(`Category (${requestedLabel})`);
+      }
+      if (isOverBudget) {
+        relaxedConstraints.push(
+          `Budget relaxed: exceeds ₹${safeMaxBudget.toLocaleString('en-IN')} by ₹${scored.budgetExcessAmount.toLocaleString('en-IN')} (+${scored.budgetExcessPercent.toFixed(1)}%)`
+        );
+        relaxedLabelsApplied.add(`Max Budget (₹${safeMaxBudget.toLocaleString('en-IN')})`);
+      }
+
+      if (relaxedConstraints.length === 0) continue;
+
+      relaxedCandidates.push({
+        ...scored,
+        matchType: 'partial_alternative',
+        localityMatch: matchesLocality,
+        categoryMatch: matchesCat,
+        relaxedConstraints,
+      });
+    }
+
+    relaxedCandidates.sort(
+      (a, b) =>
+        (a.relaxedConstraints?.length ?? 1) - (b.relaxedConstraints?.length ?? 1) ||
+        b.suitabilityScore - a.suitabilityScore ||
+        a.budgetExcessAmount - b.budgetExcessAmount ||
+        a.property.rent - b.property.rent
+    );
+
+    relaxedAlternatives = relaxedCandidates.slice(0, 5).map((item, idx) => ({
+      ...item,
+      rank: idx + 1,
+    }));
+
+    if (relaxedAlternatives.length > 0 && relaxedLabelsApplied.size > 0) {
+      relaxedSummary = `Relaxed constraints shown here (never counted as exact matches): ${Array.from(
+        relaxedLabelsApplied
+      ).join(', ')}.`;
+    }
+  }
+
   let emptyReason: string | null = null;
   let alternativesMessage: string | null = null;
 
   if (exactMatches.length === 0) {
     const reasons: string[] = [];
     if (candidateProperties.length === 0) {
-      reasons.push(
-        `No approved public listings exist under the "${prefs.preferredCategory}" category.`
-      );
+      const catLabel =
+        targetMarketplaceCategory !== 'All'
+          ? targetMarketplaceCategory
+          : prefs.preferredCategory !== 'All'
+            ? prefs.preferredCategory
+            : '';
+
+      if (hasTargetLocality && categoryMatchedProperties.length > 0) {
+        reasons.push(
+          `No approved public ${catLabel ? `"${catLabel}" ` : ''}listings are located in "${normalizedTargetLocality}" (${categoryMatchedProperties.length} exist in other Bengaluru localities and were strictly excluded).`
+        );
+      } else if (hasTargetLocality && catLabel) {
+        reasons.push(
+          `No approved public listings match "${catLabel}" in "${normalizedTargetLocality}".`
+        );
+      } else if (catLabel) {
+        reasons.push(`No approved public listings exist under "${catLabel}".`);
+      } else if (hasTargetLocality) {
+        reasons.push(`No approved public listings exist in "${normalizedTargetLocality}".`);
+      } else {
+        reasons.push('No approved public listings match your active category and transaction filters.');
+      }
     } else {
       if (overBudgetCount > 0) {
         reasons.push(
@@ -982,23 +1280,27 @@ export const evaluateRecommendations = (
     if (nearbyAlternatives.length > 0) {
       alternativesMessage = OVER_BUDGET_ALTERNATIVES_NOTICE;
     } else if (overBudgetCount > 0) {
-      alternativesMessage = `No properties currently match your ₹${safeMaxBudget.toLocaleString('en-IN')} budget or nearby range (within +50%) under the selected BHK, furnishing, and community filters.`;
+      alternativesMessage = `No properties currently match your ₹${safeMaxBudget.toLocaleString('en-IN')} budget or nearby range (within +50%) under the selected locality, category, BHK, furnishing, and community filters.`;
     } else if (minCommunity > 0 && belowCommunityThresholdCount > 0) {
       alternativesMessage = `No properties currently meet your minimum community score of ${minCommunity}/100 with the selected filters.`;
     } else {
       alternativesMessage =
-        'No approved public properties currently match all selected criteria.';
+        'No approved public properties currently match all strict criteria.';
     }
   }
 
   return {
     exactMatches,
     nearbyAlternatives,
+    relaxedAlternatives,
     hasExactMatches: exactMatches.length > 0,
     emptyReason,
     alternativesMessage,
+    relaxedSummary,
     totalPublicEvaluated: candidateProperties.length,
     excludedStats: {
+      localityExcludedCount,
+      categoryExcludedCount,
       overBudgetCount,
       farOverBudgetCount,
       bhkMismatchCount,

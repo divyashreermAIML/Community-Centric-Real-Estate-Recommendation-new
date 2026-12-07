@@ -28,6 +28,12 @@ import {
   CATEGORY_FALLBACK_IMAGES, 
   DEFAULT_FALLBACK_IMAGE 
 } from '../utils/imageUtils';
+import {
+  getPropertyDemoEnrichment,
+  PROVENANCE_STATE_META,
+} from '../utils/demoEnrichment';
+import { getDisplayPriceInfo } from '../utils/marketplaceHelpers';
+import { ProvenanceLegend } from '../components/common/ProvenanceLegend';
 
 interface ComparePageProps {
   properties: Property[];
@@ -53,10 +59,12 @@ export const ComparePage: React.FC<ComparePageProps> = ({
   // Selected properties objects
   const comparedProperties = properties.filter(p => compareIds.includes(p.id));
 
-  // Compute suitability scores for each compared property against active preferences
+  // Compute suitability scores and enrichment disclosures for each compared property
   const scoredProps = comparedProperties.map(p => ({
     property: p,
-    suitability: calculatePropertySuitability(p, preferences)
+    suitability: calculatePropertySuitability(p, preferences),
+    enrichment: getPropertyDemoEnrichment(p),
+    priceInfo: getDisplayPriceInfo(p),
   }));
 
   // Find "best" values to highlight (only over verified / valid numeric metrics)
@@ -127,6 +135,8 @@ export const ComparePage: React.FC<ComparePageProps> = ({
         </div>
       </div>
 
+      <ProvenanceLegend compact />
+
       {comparedProperties.length < 2 ? (
         /* Empty / Insufficient State */
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-4 max-w-xl mx-auto">
@@ -167,7 +177,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   <th className="p-4 w-48 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
                     Evaluation Dimension
                   </th>
-                  {scoredProps.map(({ property }) => (
+                  {scoredProps.map(({ property, enrichment }) => (
                     <th key={property.id} className="p-4 min-w-[240px] align-top">
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
@@ -181,22 +191,30 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                           </button>
                         </div>
 
-                        <div className="w-full h-28 rounded-lg overflow-hidden bg-slate-100">
-                          <img
-                            src={resolvePropertyImageUrl(property.imageUrl, property.category)}
-                            alt={property.name}
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              const target = e.currentTarget;
-                              const catFallback = CATEGORY_FALLBACK_IMAGES[property.category] || DEFAULT_FALLBACK_IMAGE;
-                              if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
-                                target.src = DEFAULT_FALLBACK_IMAGE;
-                              } else {
-                                target.src = catFallback;
-                              }
-                            }}
-                            className="w-full h-full object-cover"
-                          />
+                        <div className="space-y-1">
+                          <div className="w-full h-28 rounded-lg overflow-hidden bg-slate-100 border border-slate-200">
+                            <img
+                              src={enrichment.image.imageUrl || resolvePropertyImageUrl(property.imageUrl, property.category)}
+                              alt={property.name}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                const target = e.currentTarget;
+                                const catFallback =
+                                  enrichment.image.fallbackUrl ||
+                                  CATEGORY_FALLBACK_IMAGES[property.category] ||
+                                  DEFAULT_FALLBACK_IMAGE;
+                                if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                                  target.src = DEFAULT_FALLBACK_IMAGE;
+                                } else {
+                                  target.src = catFallback;
+                                }
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="text-[10px] font-normal text-slate-500 leading-tight">
+                            {enrichment.image.label}
+                          </div>
                         </div>
 
                         <h4 
@@ -215,35 +233,43 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 {/* 1. Category */}
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Property Category</td>
-                  {scoredProps.map(({ property }) => (
+                  {scoredProps.map(({ property, enrichment }) => (
                     <td key={property.id} className="p-4 font-medium text-slate-800">
-                      {property.category}
+                      <div>{property.category}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {enrichment.transactionType} · {enrichment.marketplaceCategory}
+                      </div>
                     </td>
                   ))}
                 </tr>
 
-                {/* 2. Monthly Rent */}
+                {/* 2. Monthly Rent / Asking Price & Deposit */}
                 <tr className="hover:bg-slate-50/50">
-                  <td className="p-4 font-semibold text-slate-700">Monthly Rent</td>
-                  {scoredProps.map(({ property }) => {
+                  <td className="p-4 font-semibold text-slate-700">Price &amp; Security Deposit</td>
+                  {scoredProps.map(({ property, enrichment, priceInfo }) => {
                     const isBest = property.rent === minRent;
                     return (
-                      <td key={property.id} className="p-4">
+                      <td key={property.id} className="p-4 space-y-1">
                         <div className="flex items-center gap-2">
                           <span className="font-mono tabular-nums text-base font-bold text-[#144234]">
-                            ₹{property.rent.toLocaleString('en-IN')}
+                            {priceInfo.formattedPrimary}
                           </span>
-                          {isBest && (
+                          <span className="text-[10px] text-slate-500">{priceInfo.unitLabel}</span>
+                          {isBest && priceInfo.transactionType === 'Rent' && (
                             <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
                               Lowest
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono">
-                          Deposit:{' '}
-                          {!Number.isFinite(property.deposit) || property.deposit < 0
-                            ? 'Unknown'
-                            : `₹${property.deposit.toLocaleString('en-IN')}`}
+                        <div className="text-[11px] text-slate-600 font-mono">
+                          Deposit: {enrichment.deposit.displayValue}
+                        </div>
+                        <div
+                          className={`text-[10px] font-medium ${
+                            PROVENANCE_STATE_META[enrichment.deposit.provenanceState].textClass
+                          }`}
+                        >
+                          {enrichment.deposit.label}
                         </div>
                       </td>
                     );
@@ -284,14 +310,14 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   })}
                 </tr>
 
-                {/* 4. Location & Distance */}
+                {/* 4. Location, Coordinates Precision & Distance */}
                 <tr className="hover:bg-slate-50/50">
-                  <td className="p-4 font-semibold text-slate-700">Distance & Hub Proximity</td>
-                  {scoredProps.map(({ property }) => {
+                  <td className="p-4 font-semibold text-slate-700">Distance &amp; GPS Coordinates</td>
+                  {scoredProps.map(({ property, enrichment }) => {
                     const hasDistance = Number.isFinite(property.distance) && property.distance >= 0;
                     const isBest = hasDistance && minDistance !== null && property.distance === minDistance;
                     return (
-                      <td key={property.id} className="p-4">
+                      <td key={property.id} className="p-4 space-y-1">
                         {hasDistance ? (
                           <>
                             <div className="flex items-center gap-1.5 text-slate-800">
@@ -304,7 +330,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
+                            <div className="text-[11px] text-slate-500">
                               to {property.nearestHub || 'Local Hub'}
                             </div>
                           </>
@@ -313,12 +339,20 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                             <div className="text-xs font-medium text-amber-800">
                               Hub distance not verified
                             </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
+                            <div className="text-[11px] text-slate-500">
                               {property.nearestHub ? `Landmark: ${property.nearestHub}` : 'Hub proximity unverified'}
                             </div>
                           </>
                         )}
                         <div className="text-[10px] text-slate-400">{property.location}</div>
+                        <div className="pt-1 border-t border-slate-100 text-[10px]">
+                          <span className="font-mono text-slate-600 block">
+                            GPS: {enrichment.coordinates.formattedCoords}
+                          </span>
+                          <span className={PROVENANCE_STATE_META[enrichment.coordinates.provenanceState].textClass}>
+                            {enrichment.coordinates.label}
+                          </span>
+                        </div>
                       </td>
                     );
                   })}
@@ -370,14 +404,14 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 {/* 6. Community Score */}
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">Community Livability Score</td>
-                  {scoredProps.map(({ property, suitability }) => {
+                  {scoredProps.map(({ property, suitability, enrichment }) => {
                     const isBest =
                       !suitability.breakdown.community.isUnknown &&
                       maxCommunity !== null &&
                       property.communityScore === maxCommunity;
                     return (
                       <td key={property.id} className="p-4">
-                        {suitability.breakdown.community.isUnknown ? (
+                        {suitability.breakdown.community.isUnknown || !enrichment.community.available ? (
                           <div className="text-xs font-semibold text-amber-800">
                             Unknown / Unavailable
                           </div>
@@ -385,26 +419,31 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                           <>
                             <div className="flex items-center gap-2">
                               <span className="font-mono tabular-nums font-bold text-base text-slate-900">
-                                {property.communityScore}
+                                {enrichment.community.scoreOutOfTen?.toFixed(1)}
                               </span>
-                              <span className="text-slate-400">/100</span>
+                              <span className="text-slate-400">/10</span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                ({property.communityScore}/100)
+                              </span>
                               {isBest && (
                                 <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
                                   Top Rated
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-amber-800 font-medium mt-0.5">
-                              {suitability.communityDataStatus === 'sample'
-                                ? 'Illustrative Sample Score'
-                                : suitability.communityDataStatus === 'verified'
-                                  ? 'Verified Measurement'
-                                  : 'Pending Verification'}
+                            <div
+                              className={`text-[10px] font-medium mt-0.5 ${
+                                PROVENANCE_STATE_META[enrichment.community.provenanceState].textClass
+                              }`}
+                            >
+                              {enrichment.community.label}
                             </div>
                             <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
-                              <div>Safety: {property.communityBreakdown.safetyAndLighting}/100</div>
-                              <div>Walkability: {property.communityBreakdown.walkabilityAndTransit}/100</div>
-                              <div>Social: {property.communityBreakdown.socialAndDining}/100</div>
+                              {enrichment.community.rubric.map((r) => (
+                                <div key={r.criterion}>
+                                  {r.criterion}: {r.scoreOutOf25Tenths.toFixed(1)}/{r.maxPoints.toFixed(1)}
+                                </div>
+                              ))}
                             </div>
                           </>
                         )}
@@ -445,21 +484,32 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 <tr className="hover:bg-slate-50/50">
                   <td className="p-4 font-semibold text-slate-700">
                     Amenities Provided
-                    <span className="text-[10px] text-slate-400 block font-normal">Total count & list</span>
+                    <span className="text-[10px] text-slate-400 block font-normal">Total count &amp; provenance</span>
                   </td>
-                  {scoredProps.map(({ property }) => (
+                  {scoredProps.map(({ property, enrichment }) => (
                     <td key={property.id} className="p-4">
-                      <div className="text-xs font-semibold text-slate-800 mb-2">
-                        {property.amenities.length} bundled amenities
+                      <div className="text-xs font-semibold text-slate-800 mb-0.5">
+                        {enrichment.amenities.available
+                          ? `${enrichment.amenities.amenities.length} amenities`
+                          : 'Amenities unavailable'}
                       </div>
-                      <div className="space-y-1">
-                        {property.amenities.map((a, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                            <Check className="w-3 h-3 text-[#059669] shrink-0" />
-                            <span className="truncate">{a}</span>
-                          </div>
-                        ))}
+                      <div
+                        className={`text-[10px] font-medium mb-2 ${
+                          PROVENANCE_STATE_META[enrichment.amenities.provenanceState].textClass
+                        }`}
+                      >
+                        {enrichment.amenities.label}
                       </div>
+                      {enrichment.amenities.available && (
+                        <div className="space-y-1">
+                          {enrichment.amenities.amenities.map((a, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                              <Check className="w-3 h-3 text-[#059669] shrink-0" />
+                              <span className="truncate">{a}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </td>
                   ))}
                 </tr>

@@ -1140,6 +1140,7 @@ export const GenuineCsvImportPanel: React.FC<GenuineCsvImportPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setLogsProp(null)}
+                aria-label="Close audit trail modal"
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
@@ -1201,6 +1202,7 @@ export const GenuineCsvImportPanel: React.FC<GenuineCsvImportPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setEditTarget(null)}
+                aria-label="Close edit genuine listing modal"
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />

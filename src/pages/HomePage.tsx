@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Property, PropertyCategory } from '../types/property';
-import type { UserProfile } from '../types/auth';
+import type { SeekerOnboardingPreferences, UserProfile } from '../types/auth';
 import { PropertyCard } from '../components/common/PropertyCard';
 import { getDatasetCounts } from '../utils/propertySource';
+import { MARKETPLACE_CATEGORIES, resolveTransactionType } from '../utils/marketplaceHelpers';
 import { 
   Search, 
   Sparkles, 
@@ -17,12 +18,19 @@ import {
   Home,
   Briefcase,
   History,
-  User as UserIcon
+  User as UserIcon,
+  Compass,
+  Bookmark,
+  SlidersHorizontal
 } from 'lucide-react';
 
 interface HomePageProps {
   properties: Property[];
   user?: UserProfile | null;
+  onboardingPreferences?: SeekerOnboardingPreferences | null;
+  savedPropertyIds?: string[];
+  onToggleSave?: (id: string) => void;
+  onOpenOnboarding?: () => void;
   onNavigate: (tab: string) => void;
   onOpenSearchForLocality?: (locality: string) => void;
   onOpenSearchWithFilters?: (opts: {
@@ -37,6 +45,10 @@ interface HomePageProps {
 export const HomePage: React.FC<HomePageProps> = ({
   properties,
   user,
+  onboardingPreferences,
+  savedPropertyIds = [],
+  onToggleSave,
+  onOpenOnboarding,
   onNavigate,
   onOpenSearchForLocality,
   onOpenSearchWithFilters,
@@ -44,7 +56,9 @@ export const HomePage: React.FC<HomePageProps> = ({
   compareIds,
   onToggleCompare
 }) => {
+  const [heroRolePath, setHeroRolePath] = useState<'seeker' | 'provider' | 'investor'>('seeker');
   const { sampleCount, verifiedCount } = getDatasetCounts(properties);
+  const buyListingsCount = properties.filter(p => resolveTransactionType(p) === 'Buy').length;
   // Select 3 featured properties across Student PG, Residential, Commercial
   const featured = [
     properties.find(p => p.category === 'Student PG') || properties[0],
@@ -125,23 +139,132 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             
             {/* Left Content Column */}
-            <div className="lg:col-span-7 space-y-6">
-              {/* Academic Cap / Project Label */}
+            <div className="lg:col-span-7 space-y-5">
+              {/* Platform Label */}
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#144234] bg-[#144234]/8 px-3 py-1.5 rounded-md border border-[#144234]/20">
                 <GraduationCap className="w-4 h-4 text-[#144234]" />
-                <span>College Engineering Capstone · Urban DSS Project</span>
+                <span>CivicRealms BLR · Bengaluru Decision-Support Marketplace</span>
               </div>
 
               <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 tracking-tight leading-[1.15] text-balance">
-                Community-Centric Real Estate Recommendation & Decision Support System
+                One Platform. Every Property Decision.
               </h1>
 
               <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                An explainable, multi-criteria decision analysis (MCDA) framework evaluating housing, student co-living, and commercial office spaces across Bengaluru urban corridors based on transparent mathematical scoring.
+                Community-centric Rent &amp; Buy discovery, 360° demonstration tours, buyer EMI &amp; ROI projections, and transparent multi-criteria (MCDA) suitability scoring across {MARKETPLACE_CATEGORIES.length} Bengaluru property categories.
               </p>
 
+              {/* Interactive Role / Intent Path Switcher */}
+              <div className="bg-white/90 rounded-2xl border border-slate-200 p-3 space-y-2.5 shadow-2xs max-w-xl">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'seeker' as const, label: 'Property Seeker' },
+                    { id: 'provider' as const, label: 'Owner / Builder / Agent' },
+                    { id: 'investor' as const, label: 'Investor & Analyst' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setHeroRolePath(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        heroRolePath === tab.id
+                          ? 'bg-[#144234] text-white'
+                          : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {heroRolePath === 'seeker' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                    <span>Compare apartments, PGs, villas &amp; retail by locality, commute &amp; livability.</span>
+                    <div className="flex items-center gap-2">
+                      {onOpenOnboarding && (
+                        <button
+                          type="button"
+                          onClick={onOpenOnboarding}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 text-[#144234] border border-emerald-200 font-semibold hover:bg-emerald-100 transition-colors flex items-center gap-1"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>{onboardingPreferences?.completed ? 'Edit Goals' : '3-Step Onboarding'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('tours')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 font-semibold hover:bg-slate-200 transition-colors flex items-center gap-1"
+                      >
+                        <Compass className="w-3.5 h-3.5 text-[#144234]" />
+                        <span>360° Tours</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {heroRolePath === 'provider' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                    <span>Publish Rent or Sale listings with gallery photos, plot specs &amp; view tracking.</span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(user?.role === 'owner' || user?.role === 'admin' ? 'manage' : 'auth')}
+                      className="px-3 py-1.5 rounded-lg bg-[#144234] text-white font-semibold hover:bg-[#1B5441] transition-colors flex items-center gap-1"
+                    >
+                      <span>{user?.role === 'owner' || user?.role === 'admin' ? 'Open Listing Console' : 'Provider Sign In'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {heroRolePath === 'investor' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                    <span>Model Karnataka stamp duty, loan EMI, gross rental yield &amp; 5-year IRR scenarios.</span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('intelligence')}
+                      className="px-3 py-1.5 rounded-lg bg-[#0F2744] text-white font-semibold hover:bg-[#173a63] transition-colors flex items-center gap-1"
+                    >
+                      <Calculator className="w-3.5 h-3.5" />
+                      <span>Open Intelligence & ROI</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {(onboardingPreferences?.completed || savedPropertyIds.length > 0) && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2 max-w-xl">
+                  {onboardingPreferences?.completed && (
+                    <span>
+                      Tailored for{' '}
+                      <strong className="text-[#144234]">
+                        {onboardingPreferences.selectedPurposes?.join(', ') || 'Rent'}
+                      </strong>{' '}
+                      ·{' '}
+                      <strong>
+                        {onboardingPreferences.selectedCategories?.slice(0, 2).join(', ') ||
+                          'All Bengaluru Spaces'}
+                      </strong>
+                      {onboardingPreferences.preferredLocalities?.length > 0
+                        ? ` (${onboardingPreferences.preferredLocalities.slice(0, 2).join(', ')})`
+                        : ''}
+                    </span>
+                  )}
+                  {savedPropertyIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(user ? 'profile' : 'search')}
+                      className="inline-flex items-center gap-1 font-semibold text-[#144234] hover:underline"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 fill-[#144234]" />
+                      <span>{savedPropertyIds.length} Saved</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* CTAs */}
-              <div className="flex flex-wrap items-center gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   onClick={() => onNavigate('search')}
                   className="px-5 py-3 text-sm font-semibold text-white bg-[#144234] hover:bg-[#1B5441] rounded-xl shadow-xs transition-colors flex items-center gap-2"
@@ -176,15 +299,15 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-slate-400 block uppercase font-medium">Scoring Engine</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-medium">Marketplace Scope</span>
                   <span className="text-base font-bold text-[#144234]">
-                    Rule-Based MCDA
+                    Rent &amp; {buyListingsCount} Buy Assets
                   </span>
                 </div>
                 <div>
                   <span className="text-[11px] text-slate-400 block uppercase font-medium">Bengaluru Hubs</span>
                   <span className="text-base font-bold text-slate-900">
-                    10+ Urban Clusters
+                    12+ Urban Clusters
                   </span>
                 </div>
               </div>
@@ -346,6 +469,8 @@ export const HomePage: React.FC<HomePageProps> = ({
               onSelect={onSelectProperty}
               isCompared={compareIds.includes(prop.id)}
               onToggleCompare={onToggleCompare}
+              isSaved={savedPropertyIds.includes(prop.id)}
+              onToggleSave={onToggleSave}
             />
           ))}
         </div>

@@ -8,6 +8,8 @@ import {
   BarChart3, 
   History,
   SlidersHorizontal,
+  Compass,
+  Calculator,
   Menu,
   X,
   LogIn,
@@ -35,6 +37,8 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, compare
     { id: 'recommend', label: 'Recommendations', icon: Sparkles },
     { id: 'compare', label: 'Compare', icon: GitCompare, badge: compareCount > 0 ? compareCount : null },
     { id: 'map', label: 'Map View', icon: MapPin },
+    { id: 'tours', label: '360° Tours', icon: Compass },
+    { id: 'intelligence', label: 'Intelligence', icon: Calculator },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'historical', label: 'Historical Insights', icon: History },
     { id: 'manage', label: 'Manage Data', icon: SlidersHorizontal, protectedLock: !canManage }
@@ -48,27 +52,27 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, compare
   return (
     <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-4 h-16">
+        <div className="flex items-center justify-between gap-3 h-16">
           {/* Zone 1: Wordmark */}
           <button 
             onClick={() => handleNavClick('home')}
-            className="flex items-center gap-2.5 text-left text-slate-900 group shrink-0"
+            className="flex items-center gap-2 text-left text-slate-900 group shrink-0"
           >
             <div className="w-8 h-8 rounded-lg bg-[#144234] flex items-center justify-center text-white font-bold text-sm tracking-tight shadow-sm">
               CR
             </div>
             <div>
-              <span className="text-base font-bold tracking-tight text-slate-900 block leading-tight">
+              <span className="text-sm xl:text-base font-bold tracking-tight text-slate-900 block leading-tight whitespace-nowrap">
                 CivicRealms BLR
               </span>
-              <span className="text-[11px] text-slate-500 font-normal">
-                Decision Support System
+              <span className="text-[10px] text-slate-500 font-normal hidden xl:block whitespace-nowrap">
+                One Platform · Decision Support
               </span>
             </div>
           </button>
 
           {/* Zone 2: Navigation Links (single-line, clean typography) */}
-          <nav className="hidden lg:flex items-center gap-3 xl:gap-4 text-sm font-medium text-slate-600">
+          <nav className="hidden lg:flex items-center gap-2 xl:gap-3 text-xs font-medium text-slate-600">
             {navItems.map(item => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -76,19 +80,19 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, compare
                 <button
                   key={item.id}
                   onClick={() => handleNavClick(item.id)}
-                  className={`flex items-center gap-1.5 py-1.5 transition-colors whitespace-nowrap shrink-0 text-xs xl:text-sm ${
+                  className={`flex items-center gap-1 py-1.5 transition-colors whitespace-nowrap shrink-0 text-[11px] xl:text-xs ${
                     isActive
                       ? 'text-[#144234] font-semibold border-b-2 border-[#144234]'
                       : 'hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="w-4 h-4 opacity-70" />
+                  <Icon className="w-3.5 h-3.5 opacity-70" />
                   <span>{item.label}</span>
                   {item.protectedLock && (
                     <Lock className="w-3 h-3 text-slate-400" aria-label="Role protected" />
                   )}
                   {item.badge && (
-                    <span className="ml-1 px-1.5 py-0.2 text-[10px] font-mono font-bold bg-[#144234]/10 text-[#144234] rounded">
+                    <span className="ml-0.5 px-1.5 py-0.2 text-[10px] font-mono font-bold bg-[#144234]/10 text-[#144234] rounded">
                       {item.badge}
                     </span>
                   )}
@@ -142,7 +146,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, compare
 
           {/* Mobile menu button */}
           <div className="flex lg:hidden items-center gap-2">
-            {isAuthenticated && user && (
+            {isAuthenticated && user ? (
               <button
                 onClick={() => handleNavClick('profile')}
                 className="sm:hidden px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 flex items-center gap-1.5"
@@ -151,6 +155,14 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, compare
                   {user.fullName.charAt(0).toUpperCase()}
                 </span>
                 <span className="max-w-[70px] truncate">{user.fullName.split(' ')[0]}</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => handleNavClick('auth')}
+                className="sm:hidden px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 flex items-center gap-1"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
               </button>
             )}
             <button

@@ -1,15 +1,22 @@
 import { ALL_AVAILABLE_AMENITIES, BENGALURU_LOCALITIES } from '../data/initialProperties.ts';
 import type {
+  MarketplaceCategory,
   PreferredBhkOption,
   PreferredFurnishingOption,
   Property,
   PropertyCategory,
   PropertySourceCategory,
+  TransactionType,
 } from '../types/property.ts';
 import {
   getPropertySourceInfo,
   isHistoricalDatasetProperty,
 } from './propertySource.ts';
+import {
+  getEffectivePropertyAmount,
+  resolveMarketplaceCategory,
+  resolveTransactionType,
+} from './marketplaceHelpers.ts';
 
 export type AmenityMatchMode = 'all' | 'any';
 
@@ -339,6 +346,53 @@ export function propertyMatchesLocality(property: Property, targetLocality: stri
   return false;
 }
 
+/**
+ * Strict locality matching for recommendation eligibility.
+ * Normalizes case, whitespace, and known spelling aliases (e.g. "  white field  " -> "Whitefield")
+ * and compares strictly against property.locality (falling back to property.location only if locality is blank).
+ * Never matches cross-locality references inside nearestHub (e.g. "HSR" mentioned on a Koramangala listing).
+ */
+export function propertyMatchesLocalityStrict(
+  property: Property,
+  targetLocality?: string | null
+): boolean {
+  const rawTarget = String(targetLocality || '').trim();
+  if (!rawTarget) return true;
+
+  const normalizedTarget = normalizeLocalityName(rawTarget);
+  if (!normalizedTarget || cleanAmenityKey(normalizedTarget) === 'all localities') {
+    return true;
+  }
+
+  const targetKey = cleanAmenityKey(normalizedTarget);
+  const targetCompact = tokenizeAlphanumeric(normalizedTarget).join('');
+
+  const rawPropLocality = String(property.locality || '').trim();
+  if (rawPropLocality) {
+    const normalizedPropLoc = normalizeLocalityName(rawPropLocality);
+    const propKey = cleanAmenityKey(normalizedPropLoc);
+    const propCompact = tokenizeAlphanumeric(normalizedPropLoc).join('');
+    return propKey === targetKey || (targetCompact.length > 0 && propCompact === targetCompact);
+  }
+
+  const fallbackLocationTokens = tokenizeAlphanumeric(String(property.location || ''));
+  const targetTokens = tokenizeAlphanumeric(normalizedTarget);
+  if (targetTokens.length > 0 && tokensContainPhrase(fallbackLocationTokens, targetTokens)) {
+    return true;
+  }
+
+  const aliases = CANONICAL_LOCALITY_ALIASES[normalizedTarget];
+  if (aliases) {
+    for (const alias of aliases) {
+      if (tokensContainPhrase(fallbackLocationTokens, tokenizeAlphanumeric(alias))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 const ALIAS_LOOKUP = new Map<string, string>();
 for (const canonical of ALL_AVAILABLE_AMENITIES) {
   ALIAS_LOOKUP.set(cleanAmenityKey(canonical), canonical);
@@ -563,32 +617,46 @@ export function propertyMatchesSubType(
   if (!cleaned || cleaned === 'all' || cleaned === 'any') return true;
 
   const occ = `${property.specs?.occupancyOrType || ''} ${property.name}`.toLowerCase();
+  const isHouseOrVilla = /\bhouse\b/i.test(occ) || occ.includes('villa');
 
-  if (cleaned === 'pg / co-living' || cleaned === 'pg' || cleaned === 'hostel') {
+  if (
+    cleaned === 'pg / co-living' ||
+    cleaned === 'pg' ||
+    cleaned === 'hostel' ||
+    cleaned === 'co-living' ||
+    cleaned === 'coliving' ||
+    cleaned === 'co-living pg'
+  ) {
     return (
       property.category === 'Student PG' ||
       occ.includes('pg') ||
       occ.includes('hostel') ||
-      occ.includes('co-living')
+      occ.includes('co-living') ||
+      occ.includes('coliving')
     );
   }
   if (cleaned === 'apartment') {
-    return (
-      property.category === 'Residential' &&
-      !occ.includes('villa') &&
-      !occ.includes('independent house')
-    );
+    return property.category === 'Residential' && !isHouseOrVilla;
   }
-  if (cleaned === 'house / villa' || cleaned === 'house' || cleaned === 'villa') {
-    return (
-      property.category === 'Residential' &&
-      (occ.includes('house') || occ.includes('villa'))
-    );
+  if (
+    cleaned === 'house / villa' ||
+    cleaned === 'house' ||
+    cleaned === 'villa' ||
+    cleaned === 'independent house' ||
+    cleaned === 'villa / independent house' ||
+    cleaned === 'independent villa'
+  ) {
+    return property.category === 'Residential' && isHouseOrVilla;
   }
   if (cleaned === 'office') {
+    const hasOfficeFloor =
+      occ.includes('floor') && !occ.includes('shop') && !occ.includes('retail');
     return (
       property.category === 'Commercial' &&
-      (occ.includes('office') || occ.includes('workstation') || occ.includes('cabin') || occ.includes('floor'))
+      (occ.includes('office') ||
+        occ.includes('workstation') ||
+        occ.includes('cabin') ||
+        hasOfficeFloor)
     );
   }
   if (cleaned === 'coworking' || cleaned === 'co-working') {
@@ -741,10 +809,13 @@ export interface RestrictingFilterDiagnostic {
     | 'query'
     | 'locality'
     | 'category'
+    | 'transactionType'
+    | 'marketplaceCategory'
     | 'subType'
     | 'bhk'
     | 'furnishing'
     | 'budget'
+    | 'area'
     | 'metro'
     | 'source'
     | 'amenities';
@@ -757,16 +828,20 @@ export interface SearchFilterCriteria {
   searchQuery?: string;
   selectedLocality?: string;
   selectedCategory?: PropertyCategory | 'All' | string;
+  transactionType?: TransactionType | 'All';
+  marketplaceCategory?: MarketplaceCategory | 'All';
   propertySubType?: PropertySubType | string;
   preferredBhk?: PreferredBhkOption | string;
   preferredFurnishing?: PreferredFurnishingOption | string;
   minBudget?: number;
   maxBudget?: number;
+  minAreaSqFt?: number;
+  maxAreaSqFt?: number;
   requiresMetroOnly?: boolean;
   selectedSource?: PropertySourceCategory | 'All';
   selectedAmenities?: string[];
   amenityMatchMode?: AmenityMatchMode;
-  sortBy?: 'recommended' | 'rent-asc' | 'rent-desc' | 'community' | 'distance';
+  sortBy?: 'recommended' | 'rent-asc' | 'rent-desc' | 'area-asc' | 'area-desc' | 'community' | 'distance';
 }
 
 export interface SearchFilterResult {
@@ -791,23 +866,50 @@ function runFilterPass(
       ? null
       : normalizePropertyCategory(rawCategory) || rawCategory;
   const subType = (criteria.propertySubType || 'All').trim();
-  const preferredBhk = (criteria.preferredBhk || 'Any').trim();
+  // Never apply residential BHK rules when searching Student PG or Commercial listings
+  const preferredBhk =
+    normalizedSelectedCat === 'Student PG' || normalizedSelectedCat === 'Commercial'
+      ? 'Any'
+      : (criteria.preferredBhk || 'Any').trim();
   const preferredFurnishing = (criteria.preferredFurnishing || 'Any').trim();
-  const minBudget = Number.isFinite(criteria.minBudget) ? Number(criteria.minBudget) : 0;
-  const maxBudget = Number.isFinite(criteria.maxBudget)
-    ? Number(criteria.maxBudget)
-    : Number.POSITIVE_INFINITY;
+  const minBudget =
+    Number.isFinite(criteria.minBudget) && Number(criteria.minBudget) > 0
+      ? Number(criteria.minBudget)
+      : 0;
+  const maxBudget =
+    Number.isFinite(criteria.maxBudget) && Number(criteria.maxBudget) > 0
+      ? Number(criteria.maxBudget)
+      : Number.POSITIVE_INFINITY;
+  const minAreaSqFt =
+    Number.isFinite(criteria.minAreaSqFt) && Number(criteria.minAreaSqFt) > 0
+      ? Number(criteria.minAreaSqFt)
+      : 0;
+  const maxAreaSqFt =
+    Number.isFinite(criteria.maxAreaSqFt) && Number(criteria.maxAreaSqFt) > 0
+      ? Number(criteria.maxAreaSqFt)
+      : Number.POSITIVE_INFINITY;
+  const hasAreaFilter = minAreaSqFt > 0 || maxAreaSqFt < Number.POSITIVE_INFINITY;
   const requiresMetroOnly = Boolean(criteria.requiresMetroOnly);
   const selectedSource = criteria.selectedSource || 'All';
   const normalizedSelectedAmenities = normalizeAmenitiesList(criteria.selectedAmenities);
   const amenityMatchMode: AmenityMatchMode = criteria.amenityMatchMode === 'any' ? 'any' : 'all';
 
+  const selectedTx = criteria.transactionType || 'All';
+  const selectedMktCat = criteria.marketplaceCategory || 'All';
   const baseMatching = properties.filter((p) => {
     if (query && !propertyMatchesSearchQuery(p, query)) {
       return false;
     }
 
     if (locality && cleanAmenityKey(locality) !== 'all localities' && !propertyMatchesLocality(p, locality)) {
+      return false;
+    }
+
+    if (selectedTx !== 'All' && resolveTransactionType(p) !== selectedTx) {
+      return false;
+    }
+
+    if (selectedMktCat !== 'All' && resolveMarketplaceCategory(p) !== selectedMktCat) {
       return false;
     }
 
@@ -838,8 +940,19 @@ function runFilterPass(
       return false;
     }
 
-    if (p.rent < minBudget || p.rent > maxBudget) {
+    const effectivePrice = getEffectivePropertyAmount(p);
+    if (effectivePrice < minBudget || effectivePrice > maxBudget) {
       return false;
+    }
+
+    if (hasAreaFilter) {
+      const areaSqFt = Number(p.specs?.areaSqFt);
+      if (!Number.isFinite(areaSqFt) || areaSqFt <= 0) {
+        return false;
+      }
+      if (areaSqFt < minAreaSqFt || areaSqFt > maxAreaSqFt) {
+        return false;
+      }
     }
 
     if (requiresMetroOnly && !p.transport?.metroConnectivity) {
@@ -877,8 +990,18 @@ export function filterPropertiesForSearch(
   } = runFilterPass(properties, criteria);
 
   const matched = [...unsortedMatched].sort((a, b) => {
-    if (sortBy === 'rent-asc') return a.rent - b.rent;
-    if (sortBy === 'rent-desc') return b.rent - a.rent;
+    if (sortBy === 'rent-asc') return getEffectivePropertyAmount(a) - getEffectivePropertyAmount(b);
+    if (sortBy === 'rent-desc') return getEffectivePropertyAmount(b) - getEffectivePropertyAmount(a);
+    if (sortBy === 'area-asc') {
+      const aArea = a.specs?.areaSqFt > 0 ? a.specs.areaSqFt : Number.POSITIVE_INFINITY;
+      const bArea = b.specs?.areaSqFt > 0 ? b.specs.areaSqFt : Number.POSITIVE_INFINITY;
+      return aArea - bArea;
+    }
+    if (sortBy === 'area-desc') {
+      const aArea = a.specs?.areaSqFt > 0 ? a.specs.areaSqFt : -1;
+      const bArea = b.specs?.areaSqFt > 0 ? b.specs.areaSqFt : -1;
+      return bArea - aArea;
+    }
     if (sortBy === 'community') return b.communityScore - a.communityScore;
     if (sortBy === 'distance') return a.distance - b.distance;
     return 0;
@@ -924,8 +1047,14 @@ export function filterPropertiesForSearch(
     const furnishing = (criteria.preferredFurnishing || 'Any').trim();
     const hasMaxBudget =
       Number.isFinite(criteria.maxBudget) &&
+      Number(criteria.maxBudget) > 0 &&
       Number(criteria.maxBudget) < Number.POSITIVE_INFINITY;
     const hasMinBudget = Number.isFinite(criteria.minBudget) && Number(criteria.minBudget) > 0;
+    const hasMaxArea =
+      Number.isFinite(criteria.maxAreaSqFt) &&
+      Number(criteria.maxAreaSqFt) > 0 &&
+      Number(criteria.maxAreaSqFt) < Number.POSITIVE_INFINITY;
+    const hasMinArea = Number.isFinite(criteria.minAreaSqFt) && Number(criteria.minAreaSqFt) > 0;
 
     const checks: Array<{
       active: boolean;
@@ -956,6 +1085,20 @@ export function filterPropertiesForSearch(
         relaxed: { ...criteria, selectedCategory: 'All' },
       },
       {
+        active: Boolean(criteria.transactionType && criteria.transactionType !== 'All'),
+        key: 'transactionType',
+        label: 'Transaction Type',
+        currentValue: String(criteria.transactionType || ''),
+        relaxed: { ...criteria, transactionType: 'All' },
+      },
+      {
+        active: Boolean(criteria.marketplaceCategory && criteria.marketplaceCategory !== 'All'),
+        key: 'marketplaceCategory',
+        label: 'Marketplace Category',
+        currentValue: String(criteria.marketplaceCategory || ''),
+        relaxed: { ...criteria, marketplaceCategory: 'All' },
+      },
+      {
         active: Boolean(subType && cleanAmenityKey(subType) !== 'all'),
         key: 'subType',
         label: 'Property Sub-Type',
@@ -963,7 +1106,12 @@ export function filterPropertiesForSearch(
         relaxed: { ...criteria, propertySubType: 'All' },
       },
       {
-        active: Boolean(bhk && cleanAmenityKey(bhk) !== 'any'),
+        active: Boolean(
+          bhk &&
+            cleanAmenityKey(bhk) !== 'any' &&
+            cleanAmenityKey(category) !== 'student pg' &&
+            cleanAmenityKey(category) !== 'commercial'
+        ),
         key: 'bhk',
         label: 'BHK Configuration',
         currentValue: bhk,
@@ -979,11 +1127,26 @@ export function filterPropertiesForSearch(
       {
         active: hasMaxBudget || hasMinBudget,
         key: 'budget',
-        label: 'Rent Budget',
-        currentValue: hasMaxBudget
-          ? `≤ ₹${Number(criteria.maxBudget).toLocaleString('en-IN')}`
-          : `≥ ₹${Number(criteria.minBudget).toLocaleString('en-IN')}`,
+        label: 'Rent Range',
+        currentValue:
+          hasMinBudget && hasMaxBudget
+            ? `₹${Number(criteria.minBudget).toLocaleString('en-IN')} – ₹${Number(criteria.maxBudget).toLocaleString('en-IN')}`
+            : hasMaxBudget
+              ? `≤ ₹${Number(criteria.maxBudget).toLocaleString('en-IN')}`
+              : `≥ ₹${Number(criteria.minBudget).toLocaleString('en-IN')}`,
         relaxed: { ...criteria, minBudget: 0, maxBudget: Number.POSITIVE_INFINITY },
+      },
+      {
+        active: hasMaxArea || hasMinArea,
+        key: 'area',
+        label: 'Area Range',
+        currentValue:
+          hasMinArea && hasMaxArea
+            ? `${Number(criteria.minAreaSqFt).toLocaleString('en-IN')}–${Number(criteria.maxAreaSqFt).toLocaleString('en-IN')} sq.ft`
+            : hasMaxArea
+              ? `≤ ${Number(criteria.maxAreaSqFt).toLocaleString('en-IN')} sq.ft`
+              : `≥ ${Number(criteria.minAreaSqFt).toLocaleString('en-IN')} sq.ft`,
+        relaxed: { ...criteria, minAreaSqFt: 0, maxAreaSqFt: Number.POSITIVE_INFINITY },
       },
       {
         active: Boolean(criteria.requiresMetroOnly),

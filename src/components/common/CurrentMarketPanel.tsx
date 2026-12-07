@@ -110,9 +110,11 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
     };
   }, [filteredBenchmarks]);
 
+  const isCurrent = summary?.freshness.status === 'current';
+
   return (
     <section
-      aria-label="Current Bengaluru Rental Market"
+      aria-label={isCurrent ? 'Current Bengaluru Rental Market' : 'Latest Available Market Snapshot'}
       className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5"
     >
       {/* Header */}
@@ -123,13 +125,22 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
           </div>
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#144234]">
-              Source-Verified Aggregate Rental Benchmarks
+              {isCurrent
+                ? 'Source-Attributed Current Rental Benchmarks'
+                : 'Aggregate Rental Market Snapshot (Stale — Not Live)'}
             </div>
-            <h2 className="text-lg font-bold text-slate-900">
-              Current Bengaluru Rental Market
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">
+                {isCurrent ? 'Current Bengaluru Rental Market' : 'Latest Available Market Snapshot'}
+              </h2>
+              {summary && !isCurrent && summary.freshness.latestAsOfDate && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-950 border border-amber-300 font-mono">
+                  Stale Snapshot · As of {summary.freshness.latestAsOfDate}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
-              Aggregate asking-rent distributions (median, P25–P75 & listing counts) kept strictly
+              Bengaluru aggregate asking-rent distributions (median, P25–P75 &amp; listing counts) kept strictly
               separate from 2022 ML training records and sample properties.
             </p>
           </div>
@@ -152,7 +163,7 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
 
       {isLoading && (
         <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-          Loading verified Bengaluru rental market benchmarks...
+          Loading aggregate Bengaluru rental market benchmarks...
         </div>
       )}
 
@@ -160,7 +171,7 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold">Current Market Data Unavailable</div>
+            <div className="font-bold">Market Snapshot Unavailable</div>
             <p className="mt-0.5">{error}</p>
           </div>
         </div>
@@ -169,26 +180,32 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
       {summary && !isLoading && (
         <>
           {/* Honest Freshness / Snapshot Status Warning */}
-          {summary.freshness.status !== 'current' && summary.freshness.warningMessage && (
+          {summary.freshness.status !== 'current' && (
             <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="font-bold flex flex-wrap items-center gap-2">
                   <span>
                     {summary.freshness.status === 'unavailable'
-                      ? 'Current Rental Data Unavailable'
-                      : 'Snapshot Freshness Notice (Live Index Paused at Source)'}
+                      ? 'Market Snapshot Unavailable'
+                      : summary.freshness.liveIndexRowsCount === 0
+                        ? 'Stale Snapshot Notice — Live Index Paused or Unavailable'
+                        : 'Stale Snapshot Notice — Snapshot Over 14 Days Old'}
                   </span>
                   {summary.freshness.latestAsOfDate && (
                     <span className="font-mono text-[11px] bg-white/80 px-2 py-0.5 rounded border border-amber-200">
-                      Latest Snapshot: {summary.freshness.latestAsOfDate}
+                      Snapshot Date: {summary.freshness.latestAsOfDate}
                       {summary.freshness.daysSinceLatestSnapshot !== null
-                        ? ` (${summary.freshness.daysSinceLatestSnapshot}d ago)`
-                        : ''}
+                        ? ` (${summary.freshness.daysSinceLatestSnapshot}d old — Stale)`
+                        : ' (Stale)'}
                     </span>
                   )}
                 </div>
-                <p className="leading-relaxed text-amber-900">{summary.freshness.warningMessage}</p>
+                <p className="leading-relaxed text-amber-900">
+                  {summary.freshness.liveIndexRowsCount === 0
+                    ? `The live rental index is currently paused or unavailable (0 active live-index rows). Showing the latest recorded daily market snapshot (${summary.freshness.earliestAsOfDate || 'N/A'} to ${summary.freshness.latestAsOfDate || 'N/A'}), which is stale and reflects historical snapshot statistics rather than live current market prices or unit availability.`
+                    : `The latest available market snapshot (${summary.freshness.latestAsOfDate || 'N/A'}) is ${summary.freshness.daysSinceLatestSnapshot ?? 'over 14'} days old and is therefore stale. Figures represent aggregate asking-rent statistics, not live individual unit availability.`}
+                </p>
               </div>
             </div>
           )}
@@ -227,7 +244,7 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
                 <Calendar className="w-3 h-3 text-[#0F2744]" />
-                <span>Verified Snapshot Window</span>
+                <span>{isCurrent ? 'Snapshot Window' : 'Recorded Snapshot Window (Stale)'}</span>
               </div>
               <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1">
                 {summary.freshness.earliestAsOfDate || 'N/A'} →{' '}
@@ -242,7 +259,7 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
             <div className="p-3.5 rounded-xl bg-[#0F2744]/5 border border-[#0F2744]/20 space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#0F2744] flex items-center gap-1">
                 <Layers className="w-3 h-3" />
-                <span>2022 → Current Market Shift</span>
+                <span>{isCurrent ? '2022 → Current Market Shift' : '2022 → Snapshot Shift'}</span>
               </div>
               <div className="text-xl font-extrabold font-mono tabular-nums text-[#0F2744]">
                 {aggregateStats.medianShiftPct !== null
@@ -256,16 +273,19 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
             </div>
           </div>
 
-          {/* Clear Distinction Box: Aggregate Current Market vs 2022 Historical ML */}
+          {/* Clear Distinction Box: Aggregate Market Snapshot vs 2022 Historical ML */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-1">
               <div className="font-bold text-[#144234]">
-                Current Market Data (RentWise Aggregate Benchmarks)
+                {isCurrent
+                  ? 'Current Market Data (RentWise Aggregate Benchmarks)'
+                  : 'Latest Available Market Snapshot (RentWise Aggregate Benchmarks)'}
               </div>
               <p className="text-[11px] text-slate-700 leading-relaxed">
-                Displays median, 25th–75th percentile (P25–P75), and active listing counts per
+                Displays median, 25th–75th percentile (P25–P75), and{' '}
+                {isCurrent ? 'active listing counts' : 'sampled listing counts'} per
                 locality and BHK from RentWise snapshots ({summary.freshness.earliestAsOfDate} to{' '}
-                {summary.freshness.latestAsOfDate}). These are market statistics, not individual
+                {summary.freshness.latestAsOfDate}). These are aggregate statistics, not individual
                 available flats.
               </p>
             </div>
@@ -274,9 +294,10 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
                 2022 Historical ML Model & Insights (879 Records)
               </div>
               <p className="text-[11px] text-slate-700 leading-relaxed">
-                The Random Forest model remains trained on the verified April–July 2022 Bengaluru
-                dataset (879 records) so its R²/MAE test evaluation stays uncompromised. Current
-                RentWise medians are paired transparently alongside 2022 ML estimates.
+                The Random Forest model remains trained on the cleaned April–July 2022 Bengaluru
+                dataset (879 records) so its R²/MAE test evaluation stays uncompromised.{' '}
+                {isCurrent ? 'Current RentWise medians' : 'Latest RentWise snapshot medians'} are
+                paired transparently alongside 2022 ML estimates.
               </p>
             </div>
           </div>
@@ -338,12 +359,12 @@ export const CurrentMarketPanel: React.FC<CurrentMarketPanelProps> = ({
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500 font-semibold">
                     <th className="py-2.5 px-3">Locality</th>
                     <th className="py-2.5 px-3">Config</th>
-                    <th className="py-2.5 px-3">Current Median</th>
+                    <th className="py-2.5 px-3">{isCurrent ? 'Current Median' : 'Snapshot Median'}</th>
                     <th className="py-2.5 px-3">P25–P75 Range</th>
                     <th className="py-2.5 px-3">Listings</th>
                     <th className="py-2.5 px-3">As-Of Date</th>
                     <th className="py-2.5 px-3">2022 Historical Baseline</th>
-                    <th className="py-2.5 px-3">2022 → Current</th>
+                    <th className="py-2.5 px-3">{isCurrent ? '2022 → Current' : '2022 → Snapshot'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">

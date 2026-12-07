@@ -12,18 +12,42 @@ import {
 } from 'lucide-react';
 import type { Property } from '../../types/property';
 import type { RentPredictionResult } from '../../utils/mlRentModel';
+import type {
+  CurrentMarketFreshness,
+  PropertyCurrentMarketBenchmark,
+} from '../../utils/currentMarketBenchmark';
 import { extractPropertyBhk } from '../../utils/recommendationEngine';
 import { BENGALURU_LOCALITIES } from '../../data/initialProperties';
 import { predictRentViaApi, type MlModelInfoResponse } from '../../utils/storage';
 
+type MarketFreshnessLike = Pick<CurrentMarketFreshness, 'status'>;
+
+function resolveMarketFreshnessStatus(
+  benchmark: PropertyCurrentMarketBenchmark | null | undefined,
+  marketFreshness?: MarketFreshnessLike | null
+): CurrentMarketFreshness['status'] {
+  if (marketFreshness?.status) {
+    return marketFreshness.status;
+  }
+  if (!benchmark) {
+    return 'unavailable';
+  }
+  if (benchmark.isStaleSnapshot || Boolean(benchmark.staleNotice)) {
+    return 'stale_snapshot';
+  }
+  return 'current';
+}
+
 interface PropertyPredictionCardProps {
   property: Property;
   initialPrediction?: RentPredictionResult | null;
+  marketFreshness?: MarketFreshnessLike | null;
 }
 
 export const PropertyMlPredictionPanel: React.FC<PropertyPredictionCardProps> = ({
   property,
   initialPrediction = null,
+  marketFreshness = null,
 }) => {
   const [prediction, setPrediction] = useState<RentPredictionResult | null>(initialPrediction);
   const [isLoading, setIsLoading] = useState<boolean>(!initialPrediction);
@@ -190,71 +214,92 @@ export const PropertyMlPredictionPanel: React.FC<PropertyPredictionCardProps> = 
             </div>
           </div>
 
-          {/* Current Market Benchmark vs 2022 ML Historical Estimate */}
-          {prediction.currentMarketBenchmark ? (
-            <div className="bg-emerald-50/50 p-3 rounded-lg border border-emerald-200/80 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11px] font-bold text-[#144234]">
-                  Current Market Benchmark ({prediction.currentMarketBenchmark.locality}{' '}
-                  {prediction.currentMarketBenchmark.bhkLabel} ·{' '}
-                  {prediction.currentMarketBenchmark.sourceName})
-                </div>
-                <span className="text-[10px] font-mono text-slate-600">
-                  Snapshot {prediction.currentMarketBenchmark.asOfDate} · n=
-                  {prediction.currentMarketBenchmark.listingsCount} listings
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                <div>
-                  <span className="text-slate-500 block text-[10px]">Current Median Rent</span>
-                  <strong className="font-mono tabular-nums text-[#144234]">
-                    ₹{prediction.currentMarketBenchmark.medianRentInr.toLocaleString('en-IN')}/mo
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block text-[10px]">Current P25–P75 Range</span>
-                  <strong className="font-mono tabular-nums text-slate-800">
-                    ₹{prediction.currentMarketBenchmark.p25RentInr.toLocaleString('en-IN')} – ₹
-                    {prediction.currentMarketBenchmark.p75RentInr.toLocaleString('en-IN')}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block text-[10px]">
-                    2022 ML vs. Current Market
+          {/* Market Snapshot Benchmark vs 2022 ML Historical Estimate */}
+          {prediction.currentMarketBenchmark ? (() => {
+            const benchmark = prediction.currentMarketBenchmark;
+            const freshnessStatus = resolveMarketFreshnessStatus(benchmark, marketFreshness);
+            const isMarketCurrent = freshnessStatus === 'current';
+            const fallbackStaleNotice = !isMarketCurrent
+              ? `Latest available snapshot from ${benchmark.asOfDate}${
+                  benchmark.daysSinceSnapshot !== null
+                    ? ` (${benchmark.daysSinceSnapshot} days old)`
+                    : ''
+                } is stale and does not represent live current market prices.`
+              : null;
+            const effectiveStaleNotice = benchmark.staleNotice || fallbackStaleNotice;
+
+            return (
+              <div
+                className={`p-3 rounded-lg border space-y-1.5 ${
+                  isMarketCurrent
+                    ? 'bg-emerald-50/50 border-emerald-200/80'
+                    : 'bg-amber-50/50 border-amber-200/90'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-[#144234]">
+                    {isMarketCurrent
+                      ? `Current Market Benchmark (${benchmark.locality} ${benchmark.bhkLabel} · ${benchmark.sourceName})`
+                      : `Latest Available Market Snapshot (${benchmark.locality} ${benchmark.bhkLabel} · ${benchmark.sourceName})`}
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-700">
+                    Snapshot Date: {benchmark.asOfDate}
+                    {!isMarketCurrent ? ' (Stale)' : ''} · n={benchmark.listingsCount} listings
                   </span>
-                  {prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffInr !== null &&
-                  prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent !== null ? (
-                    <strong className="font-mono tabular-nums text-[#0F2744]">
-                      {prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffInr >= 0
-                        ? '+'
-                        : '-'}
-                      ₹
-                      {Math.abs(
-                        prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffInr
-                      ).toLocaleString('en-IN')}{' '}
-                      (
-                      {prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent >= 0
-                        ? '+'
-                        : ''}
-                      {prediction.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent}%)
-                    </strong>
-                  ) : (
-                    <strong className="text-slate-600">—</strong>
-                  )}
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">
+                      {isMarketCurrent ? 'Current Median Rent' : 'Snapshot Median'}
+                    </span>
+                    <strong className="font-mono tabular-nums text-[#144234]">
+                      ₹{benchmark.medianRentInr.toLocaleString('en-IN')}/mo
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">
+                      {isMarketCurrent ? 'Current P25–P75 Range' : 'Snapshot P25–P75 Range'}
+                    </span>
+                    <strong className="font-mono tabular-nums text-slate-800">
+                      ₹{benchmark.p25RentInr.toLocaleString('en-IN')} – ₹
+                      {benchmark.p75RentInr.toLocaleString('en-IN')}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">
+                      {isMarketCurrent
+                        ? '2022 ML vs. Current Market'
+                        : '2022 ML vs. Market Snapshot'}
+                    </span>
+                    {benchmark.mlEstimateVsCurrentDiffInr !== null &&
+                    benchmark.mlEstimateVsCurrentDiffPercent !== null ? (
+                      <strong className="font-mono tabular-nums text-[#0F2744]">
+                        {benchmark.mlEstimateVsCurrentDiffInr >= 0 ? '+' : '-'}₹
+                        {Math.abs(benchmark.mlEstimateVsCurrentDiffInr).toLocaleString('en-IN')}{' '}
+                        (
+                        {benchmark.mlEstimateVsCurrentDiffPercent >= 0 ? '+' : ''}
+                        {benchmark.mlEstimateVsCurrentDiffPercent}%)
+                      </strong>
+                    ) : (
+                      <strong className="text-slate-600">—</strong>
+                    )}
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-600">
+                  {benchmark.askingVsCurrentLabel}
+                </div>
+                {effectiveStaleNotice && (
+                  <div className="text-[10px] text-amber-900 font-medium">
+                    Stale Snapshot Notice: {effectiveStaleNotice}
+                  </div>
+                )}
               </div>
-              <div className="text-[10px] text-slate-600">
-                {prediction.currentMarketBenchmark.askingVsCurrentLabel}
-                {prediction.currentMarketBenchmark.staleNotice
-                  ? ` · ${prediction.currentMarketBenchmark.staleNotice}`
-                  : ''}
-              </div>
-            </div>
-          ) : (
+            );
+          })() : (
             <div className="bg-white p-2.5 rounded-lg border border-slate-200 text-[11px] text-slate-500">
               {prediction.domainApplicability === 'direct_residential'
-                ? `Current RentWise aggregate market benchmarks cover 13 core Bengaluru localities (1RK–4BHK); no matching cell is available for "${property.locality}".`
-                : `Current RentWise aggregate market benchmarks apply to residential 1RK–4BHK flats and are not applied to ${property.category} listings.`}
+                ? `RentWise aggregate market benchmarks cover 13 core Bengaluru localities (1RK–4BHK); no matching cell is available for "${property.locality}".`
+                : `RentWise aggregate market benchmarks apply to residential 1RK–4BHK flats and are not applied to ${property.category} listings.`}
             </div>
           )}
 
@@ -387,11 +432,15 @@ export const PropertyMlPredictionPanel: React.FC<PropertyPredictionCardProps> = 
 interface InteractiveMlEstimatorProps {
   modelInfo: MlModelInfoResponse | null;
   defaultLocality?: string;
+  initialResult?: RentPredictionResult | null;
+  marketFreshness?: MarketFreshnessLike | null;
 }
 
 export const InteractiveAiRentPredictor: React.FC<InteractiveMlEstimatorProps> = ({
   modelInfo,
   defaultLocality,
+  initialResult = null,
+  marketFreshness = null,
 }) => {
   const [locality, setLocality] = useState(
     defaultLocality && defaultLocality !== 'All Localities' ? defaultLocality : 'Indiranagar'
@@ -407,7 +456,7 @@ export const InteractiveAiRentPredictor: React.FC<InteractiveMlEstimatorProps> =
   const [totalFloors, setTotalFloors] = useState(4);
   const [actualRentInput, setActualRentInput] = useState<string>('');
 
-  const [result, setResult] = useState<RentPredictionResult | null>(null);
+  const [result, setResult] = useState<RentPredictionResult | null>(initialResult);
   const [isPredicting, setIsPredicting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -692,67 +741,85 @@ export const InteractiveAiRentPredictor: React.FC<InteractiveMlEstimatorProps> =
                 </div>
               </div>
 
-              {/* Current Market Benchmark vs 2022 ML Estimate */}
-              {result.currentMarketBenchmark ? (
-                <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-[#144234]">
-                      Current RentWise Benchmark ({result.currentMarketBenchmark.locality}{' '}
-                      {result.currentMarketBenchmark.bhkLabel})
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-600">
-                      As of {result.currentMarketBenchmark.asOfDate} · n=
-                      {result.currentMarketBenchmark.listingsCount} listings
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Current Median</span>
-                      <strong className="font-mono tabular-nums text-[#144234]">
-                        ₹{result.currentMarketBenchmark.medianRentInr.toLocaleString('en-IN')}/mo
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Current P25–P75 IQR</span>
-                      <strong className="font-mono tabular-nums text-slate-800">
-                        ₹{result.currentMarketBenchmark.p25RentInr.toLocaleString('en-IN')} – ₹
-                        {result.currentMarketBenchmark.p75RentInr.toLocaleString('en-IN')}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">
-                        Diff vs. 2022 ML Estimate
+              {/* Market Snapshot Benchmark vs 2022 ML Estimate */}
+              {result.currentMarketBenchmark ? (() => {
+                const benchmark = result.currentMarketBenchmark;
+                const freshnessStatus = resolveMarketFreshnessStatus(benchmark, marketFreshness);
+                const isMarketCurrent = freshnessStatus === 'current';
+                const fallbackStaleNotice = !isMarketCurrent
+                  ? `Latest available snapshot from ${benchmark.asOfDate}${
+                      benchmark.daysSinceSnapshot !== null
+                        ? ` (${benchmark.daysSinceSnapshot} days old)`
+                        : ''
+                    } is stale and does not represent live current market prices.`
+                  : null;
+                const effectiveStaleNotice = benchmark.staleNotice || fallbackStaleNotice;
+
+                return (
+                  <div
+                    className={`p-3.5 rounded-xl border space-y-1.5 ${
+                      isMarketCurrent
+                        ? 'bg-emerald-50/50 border-emerald-200/80'
+                        : 'bg-amber-50/50 border-amber-200/90'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-[#144234]">
+                        {isMarketCurrent
+                          ? `Current RentWise Benchmark (${benchmark.locality} ${benchmark.bhkLabel})`
+                          : `Latest Available Market Snapshot (${benchmark.locality} ${benchmark.bhkLabel})`}
                       </span>
-                      {result.currentMarketBenchmark.mlEstimateVsCurrentDiffInr !== null &&
-                      result.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent !== null ? (
-                        <strong className="font-mono tabular-nums text-[#0F2744]">
-                          {result.currentMarketBenchmark.mlEstimateVsCurrentDiffInr >= 0
-                            ? '+'
-                            : '-'}
-                          ₹
-                          {Math.abs(
-                            result.currentMarketBenchmark.mlEstimateVsCurrentDiffInr
-                          ).toLocaleString('en-IN')}{' '}
-                          (
-                          {result.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent >= 0
-                            ? '+'
-                            : ''}
-                          {result.currentMarketBenchmark.mlEstimateVsCurrentDiffPercent}%)
+                      <span className="font-mono text-[11px] text-slate-700">
+                        Snapshot Date: {benchmark.asOfDate}
+                        {!isMarketCurrent ? ' (Stale)' : ''} · n={benchmark.listingsCount} listings
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-500 block">
+                          {isMarketCurrent ? 'Current Median' : 'Snapshot Median'}
+                        </span>
+                        <strong className="font-mono tabular-nums text-[#144234]">
+                          ₹{benchmark.medianRentInr.toLocaleString('en-IN')}/mo
                         </strong>
-                      ) : (
-                        <strong>—</strong>
-                      )}
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 block">
+                          {isMarketCurrent ? 'Current P25–P75 IQR' : 'Snapshot P25–P75 IQR'}
+                        </span>
+                        <strong className="font-mono tabular-nums text-slate-800">
+                          ₹{benchmark.p25RentInr.toLocaleString('en-IN')} – ₹
+                          {benchmark.p75RentInr.toLocaleString('en-IN')}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 block">
+                          Diff vs. 2022 ML Estimate
+                        </span>
+                        {benchmark.mlEstimateVsCurrentDiffInr !== null &&
+                        benchmark.mlEstimateVsCurrentDiffPercent !== null ? (
+                          <strong className="font-mono tabular-nums text-[#0F2744]">
+                            {benchmark.mlEstimateVsCurrentDiffInr >= 0 ? '+' : '-'}₹
+                            {Math.abs(benchmark.mlEstimateVsCurrentDiffInr).toLocaleString('en-IN')}{' '}
+                            (
+                            {benchmark.mlEstimateVsCurrentDiffPercent >= 0 ? '+' : ''}
+                            {benchmark.mlEstimateVsCurrentDiffPercent}%)
+                          </strong>
+                        ) : (
+                          <strong>—</strong>
+                        )}
+                      </div>
                     </div>
+                    {effectiveStaleNotice && (
+                      <div className="text-[10px] text-amber-900 font-medium">
+                        Stale Snapshot Notice: {effectiveStaleNotice}
+                      </div>
+                    )}
                   </div>
-                  {result.currentMarketBenchmark.staleNotice && (
-                    <div className="text-[10px] text-amber-900">
-                      {result.currentMarketBenchmark.staleNotice}
-                    </div>
-                  )}
-                </div>
-              ) : (
+                );
+              })() : (
                 <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-500">
-                  No RentWise current market snapshot matches {locality} {bhk} BHK (covered areas:
+                  No RentWise market snapshot matches {locality} {bhk} BHK (covered areas:
                   Bellandur, Brookefield, Electronic City, HSR Layout, Halasuru, Hebbal,
                   Indiranagar, Jeevika Hospital, Koramangala, Marathahalli, RT Nagar, Sultan
                   Palya, Whitefield).

@@ -1,16 +1,40 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
+  MarketplaceCategory,
   Property,
   PropertyCategory,
   PropertySourceCategory,
+  TransactionType,
   VerificationStatus,
 } from '../types/property';
 import { getPropertySourceInfo, SOURCE_CATEGORY_LABELS } from '../utils/propertySource';
+import {
+  classifyModerationProperty,
+  computeAdminModerationCounts,
+  matchesAdminModerationFilters,
+  sortPropertiesForAdminModeration,
+  type AdminModerationSourceFilter,
+  type AdminModerationStatusFilter,
+} from '../utils/adminModeration';
+import {
+  classifyAuditLogEvent,
+  formatAuditActorRole,
+  formatAuditTimestamp,
+  getPublicationTransitionDisplay,
+  sortAuditLogsNewestFirst,
+  type AuditEventType,
+} from '../utils/auditTrail';
 import {
   normalizeAmenitiesList,
   normalizeAmenityName,
   normalizePropertyCategory,
 } from '../utils/amenities';
+import {
+  getDisplayPriceInfo,
+  MARKETPLACE_CATEGORIES,
+  resolveMarketplaceCategory,
+  resolveTransactionType,
+} from '../utils/marketplaceHelpers';
 import {
   fetchManageablePropertiesFromApi,
   createPropertyViaApi,
@@ -28,6 +52,10 @@ import {
   updateAdminUserRoleViaApi,
   fetchUserFeedbackViaApi,
   reviewUserFeedbackViaApi,
+  fetchProviderViewCountsFromApi,
+  fetchAdminPlatformAnalyticsFromApi,
+  type AdminPlatformAnalyticsResponse,
+  type AdminVerificationClientDecision,
   type DbStatusInfo,
   type MigrationReportInfo,
   type PropertyEnquiryItem,
@@ -56,6 +84,12 @@ import {
   Copy,
   RefreshCw,
   FileSpreadsheet,
+  Eye,
+  EyeOff,
+  Globe,
+  Search,
+  BarChart3,
+  Flag,
 } from 'lucide-react';
 import { GenuineCsvImportPanel } from '../components/admin/GenuineCsvImportPanel';
 import {
@@ -69,6 +103,13 @@ interface ManagementPageProps {
   onPropertiesChanged: (props: Property[]) => void;
   onPublicPropertiesRefresh?: () => Promise<void> | void;
   onSelectProperty: (prop: Property) => void;
+  initialManagedProperties?: Property[];
+  initialModerationStatusFilter?: AdminModerationStatusFilter;
+  initialModerationSourceFilter?: AdminModerationSourceFilter;
+  initialAuditModalProp?: Property | null;
+  initialAuditLogs?: VerificationLogItem[];
+  initialAuditLogsError?: string | null;
+  initialIsLoadingLogs?: boolean;
 }
 
 export const ManagementPage: React.FC<ManagementPageProps> = ({
@@ -76,16 +117,37 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   onPropertiesChanged: _onPropertiesChanged,
   onPublicPropertiesRefresh,
   onSelectProperty,
+  initialManagedProperties,
+  initialModerationStatusFilter = 'all',
+  initialModerationSourceFilter = 'all',
+  initialAuditModalProp = null,
+  initialAuditLogs,
+  initialAuditLogsError = null,
+  initialIsLoadingLogs = false,
 }) => {
   const { user, authFetch } = useAuth();
   const isAdmin = user?.role === 'admin';
 
   const [activeSection, setActiveSection] = useState<
-    'listings' | 'genuine_import' | 'enquiries' | 'feedback' | 'users' | 'database'
+    | 'listings'
+    | 'genuine_import'
+    | 'enquiries'
+    | 'feedback'
+    | 'users'
+    | 'platform_analytics'
+    | 'database'
   >('listings');
-  const [managedProperties, setManagedProperties] = useState<Property[]>([]);
-  const [isLoadingList, setIsLoadingList] = useState(true);
+  const [managedProperties, setManagedProperties] = useState<Property[]>(
+    initialManagedProperties || []
+  );
+  const [isLoadingList, setIsLoadingList] = useState(!initialManagedProperties);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [moderationStatusFilter, setModerationStatusFilter] =
+    useState<AdminModerationStatusFilter>(initialModerationStatusFilter);
+  const [moderationSourceFilter, setModerationSourceFilter] =
+    useState<AdminModerationSourceFilter>(initialModerationSourceFilter);
+  const [listingSearchQuery, setListingSearchQuery] = useState('');
+  const [visibleRowLimit, setVisibleRowLimit] = useState(75);
 
   const [enquiries, setEnquiries] = useState<PropertyEnquiryItem[]>([]);
   const [isLoadingEnquiries, setIsLoadingEnquiries] = useState(false);
@@ -93,6 +155,12 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   const [feedbackList, setFeedbackList] = useState<UserFeedbackItem[]>([]);
   const [isLoadingFeedback, setIsLoadingFeedback] = useState(false);
   const [feedbackNotesDraft, setFeedbackNotesDraft] = useState<Record<string, string>>({});
+  const [feedbackFilterMode, setFeedbackFilterMode] = useState<'all' | 'reports'>('all');
+
+  const [viewCountsById, setViewCountsById] = useState<Record<string, number>>({});
+  const [platformAnalytics, setPlatformAnalytics] =
+    useState<AdminPlatformAnalyticsResponse | null>(null);
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
 
   const [adminUsers, setAdminUsers] = useState<
     Array<{
@@ -112,18 +180,31 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
 
   const [dbStatus, setDbStatus] = useState<DbStatusInfo | null>(null);
   const [migrationSql, setMigrationSql] = useState<string>('');
+  const [migrationScripts, setMigrationScripts] = useState<
+    Array<{ filename: string; sql: string }>
+  >([]);
+  const [selectedMigrationFilename, setSelectedMigrationFilename] = useState<string>(
+    '001_phase2_schema.sql'
+  );
   const [migrationReport, setMigrationReport] = useState<MigrationReportInfo | null>(null);
   const [isRunningMigration, setIsRunningMigration] = useState(false);
   const [sqlCopied, setSqlCopied] = useState(false);
 
-  const [auditModalProp, setAuditModalProp] = useState<Property | null>(null);
-  const [auditLogs, setAuditLogs] = useState<VerificationLogItem[]>([]);
-  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+  const [auditModalProp, setAuditModalProp] = useState<Property | null>(
+    initialAuditModalProp
+  );
+  const [auditLogs, setAuditLogs] = useState<VerificationLogItem[]>(
+    initialAuditLogs ? sortAuditLogsNewestFirst(initialAuditLogs) : []
+  );
+  const [isLoadingLogs, setIsLoadingLogs] = useState(initialIsLoadingLogs);
+  const [auditLogsError, setAuditLogsError] = useState<string | null>(initialAuditLogsError);
   const [auditActionProp, setAuditActionProp] = useState<{
     prop: Property;
-    decision: 'approve' | 'reject' | 'changes_requested';
+    decision: 'approve' | 'reject' | 'changes_requested' | 'publish' | 'unpublish';
   } | null>(null);
   const [auditNotes, setAuditNotes] = useState('');
+  const [auditPublishOnApprove, setAuditPublishOnApprove] = useState(true);
+  const [auditModalError, setAuditModalError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProperty, setEditingProperty] = useState<Property | null>(null);
@@ -135,6 +216,11 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   // Form states
   const [name, setName] = useState('');
   const [category, setCategory] = useState<PropertyCategory>('Student PG');
+  const [transactionType, setTransactionType] = useState<TransactionType>('Rent');
+  const [marketplaceCategory, setMarketplaceCategory] =
+    useState<MarketplaceCategory>('PG & Co-Living');
+  const [salePriceInr, setSalePriceInr] = useState<number>(0);
+  const [plotDimensions, setPlotDimensions] = useState('');
   const [locality, setLocality] = useState('Koramangala');
   const [location, setLocation] = useState('');
   const [rent, setRent] = useState(15000);
@@ -156,6 +242,8 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
   >('Fully Furnished');
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState('/images/bengaluru_student_pg_1794064061182.jpg');
+  const [galleryImagesText, setGalleryImagesText] = useState('');
+  const [panoramaImageUrl, setPanoramaImageUrl] = useState('');
   const [sourceCategory, setSourceCategory] = useState<PropertySourceCategory>('owner_submitted');
   const [sourceName, setSourceName] = useState('');
   const [referenceOrReraId, setReferenceOrReraId] = useState('');
@@ -223,20 +311,50 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
       if (!migrationSql) {
         const sqlPayload = await fetchMigrationSqlFromApi(authFetch);
         setMigrationSql(sqlPayload.sql);
+        if (Array.isArray(sqlPayload.migrations) && sqlPayload.migrations.length > 0) {
+          setMigrationScripts(sqlPayload.migrations);
+          setSelectedMigrationFilename(sqlPayload.migrations[0].filename);
+        }
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Failed checking database diagnostics.');
     }
   }, [authFetch, isAdmin, migrationSql]);
 
+  const loadViewCounts = useCallback(async () => {
+    const counts = await fetchProviderViewCountsFromApi(authFetch);
+    setViewCountsById(counts);
+  }, [authFetch]);
+
+  const loadPlatformAnalytics = useCallback(async () => {
+    if (!isAdmin) return;
+    setIsLoadingAnalytics(true);
+    try {
+      const summary = await fetchAdminPlatformAnalyticsFromApi(authFetch);
+      setPlatformAnalytics(summary);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to load platform analytics.');
+    } finally {
+      setIsLoadingAnalytics(false);
+    }
+  }, [authFetch, isAdmin]);
+
   useEffect(() => {
     loadManagedProperties();
     loadEnquiries();
+    loadViewCounts();
     if (isAdmin) {
       loadDatabaseConsole();
       loadAdminFeedback();
     }
-  }, [loadManagedProperties, loadEnquiries, loadDatabaseConsole, loadAdminFeedback, isAdmin]);
+  }, [
+    loadManagedProperties,
+    loadEnquiries,
+    loadViewCounts,
+    loadDatabaseConsole,
+    loadAdminFeedback,
+    isAdmin,
+  ]);
 
   useEffect(() => {
     if (activeSection === 'users' && isAdmin && adminUsers.length === 0) {
@@ -248,7 +366,18 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     if (activeSection === 'feedback' && isAdmin) {
       loadAdminFeedback();
     }
-  }, [activeSection, isAdmin, adminUsers.length, loadAdminUsers, loadEnquiries, loadAdminFeedback]);
+    if (activeSection === 'platform_analytics' && isAdmin) {
+      loadPlatformAnalytics();
+    }
+  }, [
+    activeSection,
+    isAdmin,
+    adminUsers.length,
+    loadAdminUsers,
+    loadEnquiries,
+    loadAdminFeedback,
+    loadPlatformAnalytics,
+  ]);
 
   const showToast = (msg: string) => {
     setErrorMessage(null);
@@ -261,6 +390,10 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     setEditingProperty(null);
     setName('');
     setCategory('Student PG');
+    setTransactionType('Rent');
+    setMarketplaceCategory('PG & Co-Living');
+    setSalePriceInr(0);
+    setPlotDimensions('');
     setLocality('Koramangala');
     setLocation('5th Block, Koramangala, Bengaluru');
     setRent(14000);
@@ -282,6 +415,8 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
       'Clean, well-maintained space with high speed fiber internet, power backup and security.'
     );
     setImageUrl('/images/bengaluru_student_pg_1794064061182.jpg');
+    setGalleryImagesText('');
+    setPanoramaImageUrl('');
     setSourceCategory('owner_submitted');
     setSourceName(user?.organizationOrCollege || user?.fullName || '');
     setReferenceOrReraId('');
@@ -295,6 +430,10 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     setEditingProperty(prop);
     setName(prop.name);
     setCategory(prop.category);
+    setTransactionType(resolveTransactionType(prop));
+    setMarketplaceCategory(resolveMarketplaceCategory(prop));
+    setSalePriceInr(Number(prop.specs?.salePriceInr) || 0);
+    setPlotDimensions(prop.specs?.plotDimensions || '');
     setLocality(prop.locality);
     setLocation(prop.location);
     setRent(prop.rent);
@@ -318,6 +457,10 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     setFurnishing(prop.specs.furnishing);
     setDescription(prop.description);
     setImageUrl(prop.imageUrl);
+    setGalleryImagesText((prop.specs?.galleryImages || []).join(', '));
+    setPanoramaImageUrl(
+      prop.specs?.virtualTour?.scenes?.find((s) => s.isPanorama)?.imageUrl || ''
+    );
     setSourceCategory(srcInfo.sourceCategory);
     setSourceName(prop.sourceDetails?.sourceName || srcInfo.sourceName || '');
     setReferenceOrReraId(prop.sourceDetails?.referenceOrReraId || '');
@@ -386,6 +529,48 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
           areaSqFt: Number(areaSqFt),
           occupancyOrType,
           furnishing,
+          transactionType,
+          marketplaceCategory,
+          salePriceInr:
+            transactionType === 'Buy' && Number(salePriceInr) > 0
+              ? Number(salePriceInr)
+              : null,
+          pricePerSqFt:
+            transactionType === 'Buy' && Number(salePriceInr) > 0 && Number(areaSqFt) > 0
+              ? Math.round(Number(salePriceInr) / Number(areaSqFt))
+              : null,
+          plotDimensions: plotDimensions.trim() || null,
+          galleryImages: galleryImagesText
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean),
+          providerType: user?.providerAccountType || editingProperty?.specs?.providerType,
+          ...(panoramaImageUrl.trim() &&
+          (panoramaImageUrl.trim().startsWith('/') ||
+            panoramaImageUrl.trim().startsWith('https://') ||
+            panoramaImageUrl.trim().startsWith('http://'))
+            ? {
+                virtualTour: {
+                  hasPanorama: true,
+                  isSampleMedia: Boolean(editingProperty?.isSample),
+                  label: editingProperty?.isSample
+                    ? 'Demonstration Tour (Sample Media)'
+                    : 'Owner-Submitted Media (Unverified)',
+                  scenes: [
+                    {
+                      id: 'listing-pano-1',
+                      title: `${name.trim() || 'Listing'} 360° Walkthrough`,
+                      caption: editingProperty?.isSample
+                        ? 'Demonstration Tour (Sample Media)'
+                        : 'Owner-Submitted Media (Unverified)',
+                      imageUrl: panoramaImageUrl.trim(),
+                      isPanorama: true,
+                      defaultYaw: 0,
+                    },
+                  ],
+                },
+              }
+            : {}),
         },
         sourceDetails: {
           sourceCategory: resolvedSourceCategory,
@@ -459,44 +644,87 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
 
   const handleAdminDecision = async (
     id: string,
-    decision: 'approve' | 'reject' | 'changes_requested' | 'pending',
+    decision: AdminVerificationClientDecision,
     explicitStatus?: VerificationStatus,
-    customNotes?: string
+    customNotes?: string,
+    publishOnApprove = true
   ) => {
     setErrorMessage(null);
+    const defaultNote =
+      decision === 'approve'
+        ? publishOnApprove
+          ? 'Approved and published via Admin Management Portal'
+          : 'Approved (kept unpublished) via Admin Management Portal'
+        : decision === 'publish'
+          ? 'Published to public search by Admin'
+          : decision === 'unpublish'
+            ? 'Unpublished from public search by Admin'
+            : `Updated via Admin Management Portal (${decision})`;
+
     try {
       const updated = await verifyPropertyViaApi(
         authFetch,
         id,
         decision,
-        customNotes?.trim() || `Updated via Admin Management Portal (${decision})`,
-        explicitStatus
+        customNotes?.trim() || defaultNote,
+        explicitStatus,
+        publishOnApprove
       );
       setManagedProperties((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       await onPublicPropertiesRefresh?.();
       showToast(
         decision === 'approve'
-          ? `Approved & published "${updated.name}".`
+          ? publishOnApprove
+            ? `Approved & published "${updated.name}".`
+            : `Approved "${updated.name}" (kept unpublished).`
           : decision === 'reject'
             ? `Rejected "${updated.name}" from public catalog.`
-            : decision === 'changes_requested'
-              ? `Requested changes for "${updated.name}".`
-              : `Moved "${updated.name}" back to Pending Audit.`
+            : decision === 'publish'
+              ? `Published "${updated.name}" to public search.`
+              : decision === 'unpublish'
+                ? `Unpublished "${updated.name}" from public search.`
+                : decision === 'changes_requested'
+                  ? `Requested changes for "${updated.name}".`
+                  : `Moved "${updated.name}" back to Pending Audit.`
       );
     } catch (err: any) {
       setErrorMessage(err?.message || 'Verification update failed.');
     }
   };
 
+  const openModerationModal = (
+    prop: Property,
+    decision: 'approve' | 'reject' | 'changes_requested' | 'publish' | 'unpublish'
+  ) => {
+    const info = getPropertySourceInfo(prop);
+    setAuditModalError(null);
+    setAuditActionProp({ prop, decision });
+    setAuditPublishOnApprove(!prop.isPrivate);
+    if (decision === 'approve') {
+      setAuditNotes(
+        info.isSample
+          ? 'Approved sample dataset record for public demo display.'
+          : 'Verified listing details, locality, and owner submission.'
+      );
+    } else if (decision === 'publish') {
+      setAuditNotes('Published approved listing to public search.');
+    } else if (decision === 'unpublish') {
+      setAuditNotes('Temporarily unpublished from public search while keeping approval.');
+    } else {
+      setAuditNotes('');
+    }
+  };
+
   const handleOpenAuditLogs = async (prop: Property) => {
     setAuditModalProp(prop);
     setAuditLogs([]);
+    setAuditLogsError(null);
     setIsLoadingLogs(true);
     try {
       const logs = await fetchVerificationLogsFromApi(authFetch, prop.id);
-      setAuditLogs(logs);
+      setAuditLogs(sortAuditLogsNewestFirst(logs));
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed loading audit logs.');
+      setAuditLogsError(err?.message || 'Unable to load verification audit logs.');
     } finally {
       setIsLoadingLogs(false);
     }
@@ -580,10 +808,13 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     }
   };
 
+  const activeMigrationScript =
+    migrationScripts.find((m) => m.filename === selectedMigrationFilename)?.sql || migrationSql;
+
   const handleCopySql = async () => {
-    if (!migrationSql) return;
+    if (!activeMigrationScript) return;
     try {
-      await navigator.clipboard.writeText(migrationSql);
+      await navigator.clipboard.writeText(activeMigrationScript);
       setSqlCopied(true);
       setTimeout(() => setSqlCopied(false), 2500);
     } catch {
@@ -605,8 +836,48 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
     }
   };
 
+  const moderationCounts = useMemo(
+    () => computeAdminModerationCounts(managedProperties),
+    [managedProperties]
+  );
+
+  const filteredManagedProperties = useMemo(() => {
+    const sorted = sortPropertiesForAdminModeration(managedProperties);
+    if (!isAdmin && moderationStatusFilter === 'all' && moderationSourceFilter === 'all' && !listingSearchQuery.trim()) {
+      return sorted;
+    }
+    return sorted.filter((p) =>
+      matchesAdminModerationFilters(
+        p,
+        moderationStatusFilter,
+        moderationSourceFilter,
+        listingSearchQuery
+      )
+    );
+  }, [
+    managedProperties,
+    isAdmin,
+    moderationStatusFilter,
+    moderationSourceFilter,
+    listingSearchQuery,
+  ]);
+
+  const displayedProperties = useMemo(
+    () => filteredManagedProperties.slice(0, visibleRowLimit),
+    [filteredManagedProperties, visibleRowLimit]
+  );
+
   const renderApprovalBadge = (prop: Property) => {
-    if (prop.approvalStatus === 'approved' && prop.isPublished) {
+    const c = classifyModerationProperty(prop);
+    if (c.isHistorical) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-300">
+          <Clock className="w-3 h-3" />
+          Historical Archive (Unpublished)
+        </span>
+      );
+    }
+    if (c.isPublishedPublicly) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
           <CheckCircle2 className="w-3 h-3" />
@@ -614,11 +885,27 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
         </span>
       );
     }
-    if (prop.approvalStatus === 'rejected') {
+    if (c.isApproved) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+          <EyeOff className="w-3 h-3" />
+          Approved (Unpublished)
+        </span>
+      );
+    }
+    if (c.isRejected) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
           <XCircle className="w-3 h-3" />
           Rejected
+        </span>
+      );
+    }
+    if (prop.approvalStatus === 'changes_requested') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+          <AlertTriangle className="w-3 h-3" />
+          Changes Requested
         </span>
       );
     }
@@ -754,6 +1041,19 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveSection('platform_analytics')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                activeSection === 'platform_analytics'
+                  ? 'bg-[#144234] text-white shadow-xs'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Platform Analytics</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveSection('database')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 activeSection === 'database'
@@ -793,15 +1093,105 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
       {/* Main Table of Properties */}
       {activeSection === 'listings' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-            {isAdmin
-              ? `All Catalogued & Pending Listings (${managedProperties.length})`
-              : `Your Submitted Listings (${managedProperties.length})`}
-          </span>
-          <span className="text-xs text-slate-400">
-            {isAdmin ? 'Admin Verification Access' : 'Owner-Isolated Access'}
-          </span>
+        <div className="p-4 border-b border-slate-100 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                {isAdmin
+                  ? `Listings & Moderation Queue (${managedProperties.length} Total Records)`
+                  : `Your Submitted Listings (${managedProperties.length})`}
+              </span>
+              {isAdmin && (
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  <strong className="text-amber-800">
+                    {moderationCounts.providerPendingCount} provider awaiting review
+                  </strong>{' '}
+                  · {moderationCounts.publishedCount} published · {moderationCounts.verifiedCount} verified ·{' '}
+                  {moderationCounts.rejectedCount} rejected · {moderationCounts.sampleCount} sample/demo ·{' '}
+                  {moderationCounts.historicalCount} historical 2022 archive (read-only)
+                </p>
+              )}
+            </div>
+            <span className="text-xs text-slate-400">
+              {isAdmin ? 'Admin Verification & Publication Control' : 'Owner-Isolated Access'}
+            </span>
+          </div>
+
+          {/* Filter Bar */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Moderation status filters">
+              {(
+                [
+                  { id: 'all', label: 'All Listings', count: moderationCounts.allCount },
+                  { id: 'pending', label: 'Pending Review', count: moderationCounts.pendingReviewCount },
+                  { id: 'approved', label: 'Approved', count: moderationCounts.approvedCount },
+                  { id: 'rejected', label: 'Rejected', count: moderationCounts.rejectedCount },
+                  { id: 'published', label: 'Published', count: moderationCounts.publishedCount },
+                  { id: 'unpublished', label: 'Unpublished', count: moderationCounts.unpublishedCount },
+                ] as Array<{ id: AdminModerationStatusFilter; label: string; count: number }>
+              ).map((tab) => {
+                const isActive = moderationStatusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setModerationStatusFilter(tab.id);
+                      setVisibleRowLimit(75);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1.5 border ${
+                      isActive
+                        ? 'bg-[#144234] text-white border-[#144234]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`font-mono text-[10px] px-1 rounded ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdmin && (
+                <select
+                  aria-label="Filter by data source"
+                  value={moderationSourceFilter}
+                  onChange={(e) => {
+                    setModerationSourceFilter(e.target.value as AdminModerationSourceFilter);
+                    setVisibleRowLimit(75);
+                  }}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                >
+                  <option value="all">All Sources ({moderationCounts.allCount})</option>
+                  <option value="provider">
+                    Provider Submitted ({moderationCounts.providerTotalCount})
+                  </option>
+                  <option value="sample">Sample / Demo ({moderationCounts.sampleCount})</option>
+                  <option value="historical">
+                    Historical 2022 CSV ({moderationCounts.historicalCount})
+                  </option>
+                </select>
+              )}
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={listingSearchQuery}
+                  onChange={(e) => setListingSearchQuery(e.target.value)}
+                  placeholder="Search ID, title, locality..."
+                  className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white w-52 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+                />
+              </div>
+            </div>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -820,65 +1210,127 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 Create your first Bengaluru listing
               </button>
             </div>
+          ) : filteredManagedProperties.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500 space-y-2">
+              <p>No listings match the selected status or source filter.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setModerationStatusFilter('all');
+                  setModerationSourceFilter('all');
+                  setListingSearchQuery('');
+                }}
+                className="text-[#144234] font-semibold underline"
+              >
+                Reset moderation filters
+              </button>
+            </div>
           ) : (
+            <>
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500 font-semibold uppercase text-[11px]">
                   <th className="py-3 px-4">Property</th>
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4">Locality</th>
-                  <th className="py-3 px-4">Monthly Rent</th>
-                  <th className="py-3 px-4">Community</th>
+                  <th className="py-3 px-4">Category &amp; Locality</th>
+                  <th className="py-3 px-4">Price &amp; Score</th>
                   <th className="py-3 px-4">Data Source</th>
-                  <th className="py-3 px-4">Publication</th>
-                  <th className="py-3 px-4">Verification</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  <th className="py-3 px-4">Status &amp; Verification</th>
+                  <th className="py-3 px-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {managedProperties.map((p) => {
+                {displayedProperties.map((p) => {
                   const sourceInfo = getPropertySourceInfo(p);
+                  const mod = classifyModerationProperty(p);
+                  const priceInfo = getDisplayPriceInfo(p);
+                  const mktSegment = resolveMarketplaceCategory(p);
+                  const viewCount = viewCountsById[p.id] ?? 0;
+                  const enqCount = enquiries.filter((e) => e.propertyId === p.id).length;
                   return (
                   <tr key={p.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        onClick={() => onSelectProperty(p)}
-                        className="font-bold text-slate-900 hover:text-[#144234] text-left flex items-center gap-1.5"
-                      >
-                        <span>{p.name}</span>
-                        {sourceInfo.isSample && (
+                    <td className="py-3 px-4 max-w-[260px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onSelectProperty(p)}
+                          className="font-bold text-slate-900 hover:text-[#144234] text-left"
+                        >
+                          {p.name}
+                        </button>
+                        {mod.isSample && (
                           <span className="text-[9px] bg-amber-100 text-amber-900 px-1.5 py-0.2 rounded font-semibold uppercase">
                             Sample
                           </span>
                         )}
-                      </button>
+                        {mod.isHistorical && (
+                          <span className="text-[9px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded font-semibold uppercase">
+                            2022 CSV
+                          </span>
+                        )}
+                        {mod.isProviderListing && (
+                          <span className="text-[9px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.2 rounded font-semibold uppercase">
+                            Provider
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400 font-mono">ID: {p.id}</div>
-                    </td>
-
-                    <td className="py-3 px-4 text-slate-700 font-medium">{p.category}</td>
-
-                    <td className="py-3 px-4 text-slate-600">{p.locality}</td>
-
-                    <td className="py-3 px-4 font-mono font-bold text-[#144234]">
-                      ₹{p.rent.toLocaleString('en-IN')}
-                    </td>
-
-                    <td className="py-3 px-4 font-mono font-bold text-slate-700">
-                      {sourceInfo.communityDataUnknown ? (
-                        <span className="text-amber-800 font-semibold">Unknown</span>
-                      ) : (
-                        `${p.communityScore}/100`
+                      {mod.rejectionReason && (
+                        <div className="mt-1.5 text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-md px-2 py-1">
+                          <span className="font-semibold">Rejection reason:</span> {mod.rejectionReason}
+                        </div>
                       )}
                     </td>
 
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="text-slate-800 font-semibold flex items-center gap-1.5">
+                        <span>{p.category}</span>
+                        <span
+                          className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${
+                            priceInfo.transactionType === 'Buy'
+                              ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          {priceInfo.transactionType}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">{p.locality}</div>
+                      <div className="text-[10px] text-slate-400">{mktSegment}</div>
+                    </td>
+
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="font-mono font-bold text-[#144234]">
+                        {priceInfo.formattedPrimary}
+                      </div>
+                      {priceInfo.pricePerSqFt && (
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          ₹{priceInfo.pricePerSqFt.toLocaleString('en-IN')}/sq.ft
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 text-[10px] font-mono text-slate-600 mt-1">
+                        <span>
+                          Score:{' '}
+                          {sourceInfo.communityDataUnknown ? 'Unknown' : `${p.communityScore}/100`}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span title="Recorded modal opens">{viewCount}v</span>
+                        <span title="Submitted enquiries">{enqCount}e</span>
+                      </div>
+                    </td>
+
                     <td className="py-3 px-4">
-                      <div className="space-y-0.5">
+                      <div className="space-y-0.5 max-w-[180px]">
                         <div className="text-[11px] font-semibold text-slate-800">
                           {sourceInfo.sourceLabel}
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          Updated {new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
+                        <div className="text-[10px] text-slate-500 truncate" title={sourceInfo.sourceName}>
+                          {sourceInfo.sourceName}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Updated{' '}
+                          {new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
                             day: '2-digit',
                             month: 'short',
                             year: 'numeric',
@@ -887,115 +1339,163 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                       </div>
                     </td>
 
-                    <td className="py-3 px-4">{renderApprovalBadge(p)}</td>
-
-                    <td className="py-3 px-4">
-                      {isAdmin ? (
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={p.verificationStatus}
-                            onChange={(e) => {
-                              const nextStatus = e.target.value as VerificationStatus;
-                              if (nextStatus === 'Pending Audit' || nextStatus === 'Academic Dataset') {
-                                handleAdminDecision(p.id, 'pending', nextStatus);
-                              } else if (nextStatus === 'Rejected') {
-                                handleAdminDecision(p.id, 'reject', nextStatus);
-                              } else {
-                                handleAdminDecision(p.id, 'approve', nextStatus);
-                              }
-                            }}
-                            className="text-[11px] p-1 rounded bg-slate-50 border border-slate-300 font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#144234]"
-                          >
-                            {sourceInfo.isSample ? (
-                              <>
-                                <option value="Demo Verified">Demo Verified</option>
-                                <option value="Academic Dataset">Academic Dataset</option>
-                                <option value="Pending Audit">Pending Audit</option>
-                                <option value="Rejected">Rejected</option>
-                              </>
-                            ) : sourceInfo.isHistorical ? (
-                              <>
-                                <option value="Academic Dataset">Academic Dataset (Historical)</option>
-                                <option value="Pending Audit">Pending Audit</option>
-                                <option value="Rejected">Rejected</option>
-                              </>
-                            ) : (
-                              <>
-                                <option value="Verified">Verified</option>
-                                <option value="Pending Audit">Pending Audit</option>
-                                <option value="Rejected">Rejected</option>
-                              </>
-                            )}
-                          </select>
-                          {p.approvalStatus !== 'approved' && !sourceInfo.isHistorical && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAuditActionProp({ prop: p, decision: 'approve' });
-                                setAuditNotes(
-                                  sourceInfo.isSample
-                                    ? 'Approved sample dataset record for public demo display.'
-                                    : 'Verified address, rent benchmarks, and owner submission details.'
-                                );
-                              }}
-                              className="px-2 py-1 text-[10px] font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded"
-                              title="Approve and publish listing"
-                            >
-                              Approve
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAuditActionProp({ prop: p, decision: 'changes_requested' });
-                              setAuditNotes('');
-                            }}
-                            className="px-2 py-1 text-[10px] font-semibold bg-amber-100 hover:bg-amber-200 text-amber-900 rounded"
-                            title="Request corrections from owner"
-                          >
-                            Review
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] font-medium text-slate-700">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="space-y-1">
+                        <div>{renderApprovalBadge(p)}</div>
+                        <div className="text-[11px] font-medium text-slate-700">
                           {sourceInfo.badgeLabel}
-                        </span>
-                      )}
+                        </div>
+                      </div>
                     </td>
 
-                    <td className="py-3 px-4 text-right space-x-1">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAuditLogs(p)}
-                        className="p-1.5 text-slate-500 hover:text-[#144234] hover:bg-slate-100 rounded transition-colors"
-                        title="View verification audit trail"
-                      >
-                        <History className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="py-3 px-4 text-right sticky right-0 bg-white border-l border-slate-100 whitespace-nowrap">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onSelectProperty(p)}
+                          className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md inline-flex items-center gap-1"
+                          title="View full property details"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>View Details</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(p)}
-                        className="p-1.5 text-slate-600 hover:text-[#144234] hover:bg-slate-100 rounded transition-colors"
-                        title="Edit property"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
+                        {isAdmin && mod.isEligibleForModeration && (
+                          <>
+                            {mod.canApprove && (
+                              <button
+                                type="button"
+                                onClick={() => openModerationModal(p, 'approve')}
+                                className="px-2 py-1 text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-md inline-flex items-center gap-1"
+                                title={
+                                  mod.isSample
+                                    ? 'Approve sample demo listing'
+                                    : 'Approve and publish listing'
+                                }
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{mod.isSample ? 'Approve Demo' : 'Approve Listing'}</span>
+                              </button>
+                            )}
 
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(p.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
-                        title="Delete property"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                            {mod.canReject && (
+                              <button
+                                type="button"
+                                onClick={() => openModerationModal(p, 'reject')}
+                                className="px-2 py-1 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-md inline-flex items-center gap-1"
+                                title="Reject listing with required explanation"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>Reject Listing</span>
+                              </button>
+                            )}
+
+                            {mod.canTogglePublication && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openModerationModal(
+                                    p,
+                                    mod.isPublishedPublicly ? 'unpublish' : 'publish'
+                                  )
+                                }
+                                className={`px-2 py-1 text-[11px] font-semibold rounded-md border inline-flex items-center gap-1 ${
+                                  mod.isPublishedPublicly
+                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                                    : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-200'
+                                }`}
+                                title={
+                                  mod.isPublishedPublicly
+                                    ? 'Unpublish from public search'
+                                    : 'Publish approved listing to public search'
+                                }
+                              >
+                                {mod.isPublishedPublicly ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>Unpublish</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Globe className="w-3 h-3" />
+                                    <span>Publish</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {isAdmin && mod.isHistorical && (
+                          <span className="text-[10px] font-medium text-slate-500 px-1.5">
+                            Archive (Read-only)
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAuditLogs(p)}
+                          aria-label={`Audit History for ${p.name}`}
+                          className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-[#144234] rounded-md inline-flex items-center gap-1 transition-colors"
+                          title="View Verification Audit Trail (Audit History)"
+                        >
+                          <History className="w-3 h-3" />
+                          <span>Audit History</span>
+                        </button>
+
+                        {!mod.isHistorical && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(p)}
+                            className="p-1.5 text-slate-600 hover:text-[#144234] hover:bg-slate-100 rounded transition-colors"
+                            title="Edit property"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {(!mod.isHistorical || isAdmin) && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+                            title="Delete property"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                   );
                 })}
               </tbody>
             </table>
+
+            {filteredManagedProperties.length > displayedProperties.length && (
+              <div className="p-3 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span>
+                  Showing {displayedProperties.length} of {filteredManagedProperties.length} matching records
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleRowLimit((prev) => prev + 100)}
+                    className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-800"
+                  >
+                    Load 100 more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleRowLimit(filteredManagedProperties.length)}
+                    className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-[#144234]"
+                  >
+                    Show all ({filteredManagedProperties.length})
+                  </button>
+                </div>
+              </div>
+            )}
+            </>
           )}
         </div>
       </div>
@@ -1081,21 +1581,56 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
         </div>
       )}
 
-      {/* Admin User Feedback Review Tab */}
+      {/* Admin User Feedback & Listing Reports Review Tab */}
       {activeSection === 'feedback' && isAdmin && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-              Submitted User Feedback ({feedbackList.length})
+              Submitted User Feedback &amp; Reports ({feedbackList.length})
             </span>
-            <button
-              type="button"
-              onClick={loadAdminFeedback}
-              className="text-xs text-[#144234] font-semibold hover:underline flex items-center gap-1"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Refresh</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setFeedbackFilterMode('all')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    feedbackFilterMode === 'all'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All ({feedbackList.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedbackFilterMode('reports')}
+                  className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1 transition-colors ${
+                    feedbackFilterMode === 'reports'
+                      ? 'bg-white text-rose-800 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Flag className="w-3 h-3" />
+                  <span>
+                    Reports (
+                    {
+                      feedbackList.filter((fb) =>
+                        /reported listing|listing report/i.test(fb.message)
+                      ).length
+                    }
+                    )
+                  </span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={loadAdminFeedback}
+                className="text-xs text-[#144234] font-semibold hover:underline flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
           {isLoadingFeedback ? (
             <div className="p-8 text-center text-xs text-slate-500">Loading user feedback...</div>
@@ -1105,13 +1640,27 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {feedbackList.map((fb) => (
+              {feedbackList
+                .filter((fb) =>
+                  feedbackFilterMode === 'reports'
+                    ? /reported listing|listing report/i.test(fb.message)
+                    : true
+                )
+                .map((fb) => {
+                  const isReport = /reported listing|listing report/i.test(fb.message);
+                  return (
                 <div key={fb.id} className="p-4 space-y-3 text-xs">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900">{fb.userName || fb.userId}</span>
                       {fb.userEmail && (
                         <span className="text-slate-500 font-mono">{fb.userEmail}</span>
+                      )}
+                      {isReport && (
+                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-bold text-[10px] uppercase inline-flex items-center gap-1">
+                          <Flag className="w-2.5 h-2.5" />
+                          Listing Report
+                        </span>
                       )}
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold capitalize text-[11px]">
                         {fb.category.replace(/_/g, ' ')}
@@ -1174,7 +1723,8 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                  );
+                })}
             </div>
           )}
         </div>
@@ -1276,7 +1826,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 <span>Supabase PostgreSQL Connection & Schema Migration</span>
               </h2>
               <p className="text-slate-500 mt-0.5">
-                Inspect live database status, apply `001_phase2_schema.sql`, and migrate Phase 1 & Bengaluru sample records.
+                Inspect live database status, apply SQL migrations (<span className="font-mono">001</span>–<span className="font-mono">005</span>), and migrate Phase 1 &amp; Bengaluru sample records.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1301,7 +1851,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
           </div>
 
           {dbStatus && (
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-[10px] uppercase text-slate-400 font-semibold">Storage Mode</div>
                 <div className="font-bold text-slate-900 mt-0.5">{dbStatus.mode}</div>
@@ -1329,6 +1879,16 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[10px] uppercase text-slate-400 font-semibold">Prefs &amp; Metrics (005)</div>
+                <div
+                  className={`font-bold mt-0.5 ${
+                    dbStatus.preferencesPersistence?.tablesReady ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {dbStatus.preferencesPersistence?.tablesReady ? 'Ready' : 'Pending 005 SQL'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-[10px] uppercase text-slate-400 font-semibold">Session Store</div>
                 <div className="font-bold text-slate-900 mt-0.5">{dbStatus.sessionStore}</div>
               </div>
@@ -1344,6 +1904,15 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
             </div>
           )}
 
+          {dbStatus && dbStatus.schemaReady && dbStatus.preferencesPersistence && !dbStatus.preferencesPersistence.tablesReady && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
+              <div className="font-bold">Migration 005 Pending in Supabase SQL Editor</div>
+              <p>
+                Core authentication and listings are active, but onboarding preferences, saved watchlists, provider account types, and property view counts require running <span className="font-mono">005_user_preferences_and_metrics.sql</span> (select it in the script dropdown below and execute it in your Supabase SQL Editor).
+              </p>
+            </div>
+          )}
+
           {migrationReport && (
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1 font-mono text-[11px]">
               <div className="font-bold text-slate-800 font-sans text-xs">Latest Migration Report</div>
@@ -1354,10 +1923,31 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
             </div>
           )}
 
-          {migrationSql && (
+          {(migrationSql || migrationScripts.length > 0) && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-800">supabase/migrations/001_phase2_schema.sql</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-slate-800">
+                    supabase/migrations/{selectedMigrationFilename}
+                  </span>
+                  {migrationScripts.length > 1 && (
+                    <select
+                      aria-label="Select SQL migration script"
+                      value={selectedMigrationFilename}
+                      onChange={(e) => {
+                        setSelectedMigrationFilename(e.target.value);
+                        setSqlCopied(false);
+                      }}
+                      className="text-[11px] px-2 py-1 rounded-lg border border-slate-300 bg-white font-mono text-slate-800"
+                    >
+                      {migrationScripts.map((script) => (
+                        <option key={script.filename} value={script.filename}>
+                          {script.filename}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handleCopySql}
@@ -1368,47 +1958,279 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 </button>
               </div>
               <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 overflow-x-auto max-h-64 text-[11px] font-mono">
-                {migrationSql}
+                {activeMigrationScript}
               </pre>
             </div>
           )}
         </div>
       )}
 
-      {/* Admin Verification Decision With Notes Modal */}
+      {/* Admin Platform Analytics Console */}
+      {activeSection === 'platform_analytics' && isAdmin && (
+        <div className="space-y-5 text-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#144234]" />
+                <span>Platform Operations &amp; Catalog Governance Console</span>
+              </h2>
+              <p className="text-slate-500 mt-0.5">
+                Live operational metrics computed directly from registered accounts, published listings, view events, enquiries, and moderation reports.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadPlatformAnalytics}
+              disabled={isLoadingAnalytics}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAnalytics ? 'animate-spin' : ''}`} />
+              <span>Refresh Metrics</span>
+            </button>
+          </div>
+
+          {isLoadingAnalytics && !platformAnalytics ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
+              Loading platform analytics...
+            </div>
+          ) : platformAnalytics ? (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Registered Users
+                  </div>
+                  <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {platformAnalytics.users.total}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {platformAnalytics.users.seekers} seekers ({platformAnalytics.users.onboardedSeekers} onboarded) · {platformAnalytics.users.providers} providers
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Active Catalog Breakdown
+                  </div>
+                  <div className="text-2xl font-bold text-[#144234] font-mono tabular-nums mt-1">
+                    {platformAnalytics.listings.publishedCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {platformAnalytics.listings.buyCount} Buy · {platformAnalytics.listings.rentCount} Rent · {platformAnalytics.listings.pendingApprovalCount} Pending
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Data Provenance &amp; Freshness
+                  </div>
+                  <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {platformAnalytics.listings.verifiedRealCount} Real / {platformAnalytics.listings.sampleCount} Sample
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {platformAnalytics.listings.historicalArchivedCount} archived historical · {platformAnalytics.listings.staleCount} stale (&gt;45d)
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Enquiries &amp; Open Reports
+                  </div>
+                  <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {platformAnalytics.engagement.totalEnquiries} Enquiries
+                  </div>
+                  <div className="text-[11px] text-rose-700 font-semibold mt-1">
+                    {platformAnalytics.engagement.openReportsCount} open listing report(s) ({platformAnalytics.engagement.reportedListingCount} total)
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Listings by Marketplace Segment
+                  </h3>
+                  <div className="space-y-2">
+                    {Object.entries(platformAnalytics.listings.marketplaceBreakdown).map(
+                      ([segment, count]) => (
+                        <div
+                          key={segment}
+                          className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0"
+                        >
+                          <span className="font-medium text-slate-800">{segment}</span>
+                          <span className="font-mono font-bold text-[#144234] tabular-nums">
+                            {count}
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Most Viewed Active Listings
+                  </h3>
+                  {Object.keys(platformAnalytics.engagement.viewsByPropertyId).length === 0 ? (
+                    <p className="text-slate-500 py-4">
+                      No property modal view events have been recorded yet in this session.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {Object.entries(platformAnalytics.engagement.viewsByPropertyId)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 8)
+                        .map(([propId, views]) => {
+                          const matched = managedProperties.find((item) => item.id === propId);
+                          return (
+                            <div
+                              key={propId}
+                              className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0"
+                            >
+                              <div className="min-w-0 pr-3">
+                                <div className="font-semibold text-slate-900 truncate">
+                                  {matched?.name || propId}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  {propId}
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold text-[#144234] tabular-nums shrink-0">
+                                {views} view{views === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* Admin Moderation Confirmation Modal */}
       {auditActionProp && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs">
-            <h3 className="text-base font-bold text-slate-900">
-              Moderation Review: {auditActionProp.prop.name}
-            </h3>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {auditActionProp.decision === 'approve'
+                    ? 'Confirm Listing Approval'
+                    : auditActionProp.decision === 'reject'
+                      ? 'Confirm Listing Rejection'
+                      : auditActionProp.decision === 'publish'
+                        ? 'Confirm Publication'
+                        : auditActionProp.decision === 'unpublish'
+                          ? 'Unpublish Listing'
+                          : 'Request Listing Corrections'}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {auditActionProp.prop.name} · {auditActionProp.prop.locality} ({auditActionProp.prop.id})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuditActionProp(null)}
+                aria-label="Close moderation confirmation modal"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {auditActionProp.prop.isSample && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+                <strong>Sample Dataset Safeguard:</strong> Sample listings retain{' '}
+                <span className="font-semibold">Demo Verified / Sample</span> status and are never
+                marked as real-world Verified provider listings.
+              </div>
+            )}
+
             <div className="space-y-1">
-              <label className="font-semibold text-slate-700 block">Decision</label>
+              <label className="font-semibold text-slate-700 block">Action</label>
               <select
                 value={auditActionProp.decision}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setAuditModalError(null);
                   setAuditActionProp({
                     ...auditActionProp,
-                    decision: e.target.value as 'approve' | 'reject' | 'changes_requested',
-                  })
-                }
-                className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                    decision: e.target.value as
+                      | 'approve'
+                      | 'reject'
+                      | 'changes_requested'
+                      | 'publish'
+                      | 'unpublish',
+                  });
+                }}
+                className="w-full p-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-800"
               >
-                <option value="approve">Approve & Publish</option>
+                {auditActionProp.prop.approvalStatus !== 'approved' && (
+                  <option value="approve">Approve Listing</option>
+                )}
+                {auditActionProp.prop.approvalStatus === 'approved' && (
+                  <>
+                    <option value="publish">Publish to Public Search</option>
+                    <option value="unpublish">Unpublish (Keep Approved, Hide Publicly)</option>
+                  </>
+                )}
                 <option value="changes_requested">Request Corrections (Keep Hidden)</option>
-                <option value="reject">Reject / Flag Listing</option>
+                <option value="reject">Reject Listing (Keep Unpublished)</option>
               </select>
             </div>
+
+            {auditActionProp.decision === 'approve' && !auditActionProp.prop.isPrivate && (
+              <label className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={auditPublishOnApprove}
+                  onChange={(e) => setAuditPublishOnApprove(e.target.checked)}
+                  className="rounded accent-[#144234]"
+                />
+                <span className="font-medium text-emerald-950">
+                  Publish immediately to public search after approval
+                </span>
+              </label>
+            )}
+
+            {auditActionProp.decision === 'reject' && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-[11px]">
+                Rejected listings remain <strong>unpublished</strong> and excluded from public search.
+                The rejection explanation below is stored in the audit record and shown in management.
+              </div>
+            )}
+
             <div className="space-y-1">
-              <label className="font-semibold text-slate-700 block">Audit Notes</label>
+              <label className="font-semibold text-slate-700 block">
+                {auditActionProp.decision === 'reject'
+                  ? 'Rejection Reason * (Required, min 5 characters)'
+                  : 'Audit & Verification Notes'}
+              </label>
               <textarea
                 rows={3}
+                required={auditActionProp.decision === 'reject'}
                 value={auditNotes}
-                onChange={(e) => setAuditNotes(e.target.value)}
-                placeholder="Reason for approval, requested corrections, or rejection flag..."
-                className="w-full p-2 rounded-lg border border-slate-300"
+                onChange={(e) => {
+                  setAuditNotes(e.target.value);
+                  if (auditModalError) setAuditModalError(null);
+                }}
+                placeholder={
+                  auditActionProp.decision === 'reject'
+                    ? 'Explain why this listing is being rejected (e.g. unverified address, duplicate entry, missing ownership proof)...'
+                    : 'Optional review notes for audit log...'
+                }
+                className="w-full p-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-1 focus:ring-[#144234]"
               />
             </div>
+
+            {auditModalError && (
+              <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium text-[11px]">
+                {auditModalError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1421,52 +2243,216 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 type="button"
                 onClick={async () => {
                   const target = auditActionProp;
+                  const trimmed = auditNotes.trim();
+                  if (target.decision === 'reject' && trimmed.length < 5) {
+                    setAuditModalError(
+                      'Please enter a clear rejection explanation (at least 5 characters).'
+                    );
+                    return;
+                  }
                   setAuditActionProp(null);
-                  await handleAdminDecision(target.prop.id, target.decision, undefined, auditNotes);
+                  await handleAdminDecision(
+                    target.prop.id,
+                    target.decision,
+                    undefined,
+                    trimmed,
+                    target.decision === 'approve' ? auditPublishOnApprove : undefined
+                  );
                 }}
-                className="px-4 py-1.5 text-white bg-[#144234] hover:bg-[#1B5441] rounded-lg font-semibold"
+                className={`px-4 py-1.5 text-white rounded-lg font-semibold ${
+                  auditActionProp.decision === 'reject'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : auditActionProp.decision === 'unpublish'
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-[#144234] hover:bg-[#1B5441]'
+                }`}
               >
-                Submit Audit Decision
+                {auditActionProp.decision === 'reject'
+                  ? 'Confirm Rejection'
+                  : auditActionProp.decision === 'approve'
+                    ? 'Confirm Approval'
+                    : auditActionProp.decision === 'publish'
+                      ? 'Confirm Publish'
+                      : auditActionProp.decision === 'unpublish'
+                        ? 'Confirm Unpublish'
+                        : 'Submit Audit Decision'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Verification Audit Logs Modal */}
+      {/* Verification Audit Logs Modal (Read-only Immutable Trail) */}
       {auditModalProp && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Verification Audit Trail</h3>
-                <p className="text-slate-500">{auditModalProp.name} ({auditModalProp.id})</p>
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <History className="w-4 h-4 text-[#144234]" />
+                  <h3 className="text-base font-bold text-slate-900">Verification Audit Trail</h3>
+                  {auditModalProp.isSample && (
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold uppercase">
+                      Sample / Demo Listing
+                    </span>
+                  )}
+                </div>
+                <p className="text-slate-600 font-medium">
+                  {auditModalProp.name} <span className="font-mono text-slate-400">({auditModalProp.id})</span>
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Read-only chronological moderation &amp; publication history (newest events first). Audit records cannot be edited or deleted.
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAuditModalProp(null)}
+                aria-label="Close verification audit trail"
+                onClick={() => {
+                  setAuditModalProp(null);
+                  setAuditLogsError(null);
+                }}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="overflow-y-auto space-y-2.5 flex-1">
+
+            <div className="overflow-y-auto space-y-3 flex-1 pr-1">
               {isLoadingLogs ? (
-                <div className="p-6 text-center text-slate-500">Loading audit trail...</div>
-              ) : auditLogs.length === 0 ? (
-                <div className="p-6 text-center text-slate-500">No verification log entries recorded yet.</div>
-              ) : (
-                auditLogs.map((log) => (
-                  <div key={log.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="flex justify-between font-semibold text-slate-800">
-                      <span>{log.previousApproval || 'initial'} → {log.newApproval}</span>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {new Date(log.createdAt).toLocaleString('en-IN')}
-                      </span>
-                    </div>
-                    <div className="text-slate-600">{log.notes}</div>
+                <div className="p-8 text-center text-slate-500 flex flex-col items-center gap-2">
+                  <RefreshCw className="w-5 h-5 animate-spin text-[#144234]" />
+                  <span>Loading verification audit trail...</span>
+                </div>
+              ) : auditLogsError ? (
+                <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                    <span>Failed to load audit history</span>
                   </div>
-                ))
+                  <p className="text-[11px] text-rose-800">{auditLogsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAuditLogs(auditModalProp)}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-900 font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+                  <History className="w-6 h-6 text-slate-400 mx-auto" />
+                  <div className="font-semibold text-slate-700">
+                    No audit history recorded yet
+                  </div>
+                  <p className="text-[11px] text-slate-500 max-w-sm mx-auto">
+                    Listing submissions, approvals, rejections, change requests, and publish or unpublish events will appear here once recorded.
+                  </p>
+                </div>
+              ) : (
+                sortAuditLogsNewestFirst(auditLogs).map((log) => {
+                  const eventType = (log.eventType ||
+                    classifyAuditLogEvent(log)) as AuditEventType;
+                  const pubTransition = getPublicationTransitionDisplay(log);
+                  const eventBadgeClass =
+                    eventType === 'Approved' || eventType === 'Published'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : eventType === 'Rejected'
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : eventType === 'Unpublished' || eventType === 'Changes Requested'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : eventType === 'Returned to Pending'
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                            : 'bg-slate-100 text-slate-800 border-slate-300';
+
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${eventBadgeClass}`}
+                        >
+                          {eventType}
+                        </span>
+                        <span className="text-[11px] text-slate-500 font-mono">
+                          {formatAuditTimestamp(log.createdAt)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                        <div className="p-2 rounded-lg bg-white border border-slate-200/80">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            Approval Status
+                          </div>
+                          <div className="font-semibold text-slate-800 mt-0.5">
+                            {log.previousApproval ?? 'Initial'} → {log.newApproval}
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-white border border-slate-200/80">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            Verification Status
+                          </div>
+                          <div className="font-semibold text-slate-800 mt-0.5">
+                            {log.previousStatus ?? 'Initial'} → {log.newStatus}
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-white border border-slate-200/80">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            Publication Status
+                          </div>
+                          {pubTransition.hasPublicationTransition ? (
+                            <div className="font-semibold text-slate-800 mt-0.5">
+                              {pubTransition.previousLabel} → {pubTransition.newLabel}
+                            </div>
+                          ) : (
+                            <div className="text-amber-800 font-medium mt-0.5">
+                              {pubTransition.summaryText}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80">
+                        <div>
+                          <span className="text-slate-400">Actor: </span>
+                          <span className="font-semibold text-slate-800">
+                            {log.actorName ||
+                              (log.actorUserId ? 'Removed / Unknown Account' : 'System')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Role: </span>
+                          <span className="font-medium text-slate-700">
+                            {formatAuditActorRole(log.actorRole)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">User ID: </span>
+                          <span className="font-mono text-slate-700">
+                            {log.actorUserId || 'Not recorded'}
+                          </span>
+                        </div>
+                        {isAdmin && log.actorEmail && (
+                          <div>
+                            <span className="text-slate-400">Email: </span>
+                            <span className="font-mono text-slate-700">{log.actorEmail}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] text-slate-700">
+                        <span className="font-semibold text-slate-800">
+                          {eventType === 'Rejected' ? 'Rejection Reason: ' : 'Moderation Notes: '}
+                        </span>
+                        <span>{log.notes?.trim() || 'No notes recorded.'}</span>
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -1546,6 +2532,7 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
+                aria-label="Close listing editor modal"
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
@@ -1605,6 +2592,38 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 </div>
               </div>
 
+              {/* Transaction Intent & Marketplace Segment */}
+              <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">Transaction Intent</label>
+                  <select
+                    value={transactionType}
+                    onChange={(e) => setTransactionType(e.target.value as TransactionType)}
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="Rent">Rent / Lease</option>
+                    <option value="Buy">Buy / For Sale</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">Marketplace Segment</label>
+                  <select
+                    value={marketplaceCategory}
+                    onChange={(e) =>
+                      setMarketplaceCategory(e.target.value as MarketplaceCategory)
+                    }
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    {MARKETPLACE_CATEGORIES.map((seg) => (
+                      <option key={seg} value={seg}>
+                        {seg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               {/* Exact Address */}
               <div className="space-y-1">
                 <label className="font-semibold text-slate-700">Full Address / Location *</label>
@@ -1618,14 +2637,36 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 />
               </div>
 
-              {/* Rent & Deposit */}
+              {/* Rent / Buy Sale Price / Deposit */}
               <div className="grid grid-cols-2 gap-3">
+                {transactionType === 'Buy' && (
+                  <div className="space-y-1 col-span-2">
+                    <label className="font-semibold text-slate-700">
+                      Asking Sale Price (₹) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={100000}
+                      step={50000}
+                      value={salePriceInr || ''}
+                      onChange={(e) => setSalePriceInr(Number(e.target.value))}
+                      placeholder="e.g. 14500000 for ₹1.45 Cr"
+                      className="w-full p-2 rounded-lg border border-slate-300 font-mono"
+                    />
+                  </div>
+                )}
+
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-700">Monthly Rent (₹) *</label>
+                  <label className="font-semibold text-slate-700">
+                    {transactionType === 'Buy'
+                      ? 'Est. Monthly Yield Benchmark (₹)'
+                      : 'Monthly Rent (₹) *'}
+                  </label>
                   <input
                     type="number"
-                    required
-                    min={1000}
+                    required={transactionType !== 'Buy'}
+                    min={transactionType === 'Buy' ? 0 : 1000}
                     value={rent}
                     onChange={(e) => setRent(Number(e.target.value))}
                     className="w-full p-2 rounded-lg border border-slate-300 font-mono"
@@ -1633,7 +2674,9 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-700">Security Deposit (₹)</label>
+                  <label className="font-semibold text-slate-700">
+                    {transactionType === 'Buy' ? 'Booking / Token Amount (₹)' : 'Security Deposit (₹)'}
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1643,6 +2686,22 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                   />
                 </div>
               </div>
+
+              {(marketplaceCategory === 'Plots & Land' ||
+                marketplaceCategory === 'Independent Houses & Villas') && (
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">
+                    Plot / Site Dimensions (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={plotDimensions}
+                    onChange={(e) => setPlotDimensions(e.target.value)}
+                    placeholder="e.g. 40 x 60 ft · East Facing Corner"
+                    className="w-full p-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              )}
 
               {/* Nearest Hub & Distance */}
               <div className="grid grid-cols-2 gap-3">
@@ -1889,6 +2948,33 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({
                     placeholder="e.g. /images/bengaluru_student_pg_1794064061182.jpg or https://..."
                     className="flex-1 p-2 rounded-lg border border-slate-300 text-xs font-mono"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 block">
+                      Additional Gallery Image URLs (comma-separated, optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={galleryImagesText}
+                      onChange={(e) => setGalleryImagesText(e.target.value)}
+                      placeholder="/images/tours/tour_apartment_living.jpg, https://..."
+                      className="w-full p-2 rounded-lg border border-slate-300 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 block">
+                      360° Panorama Image URL (optional, Owner-Submitted Media)
+                    </label>
+                    <input
+                      type="text"
+                      value={panoramaImageUrl}
+                      onChange={(e) => setPanoramaImageUrl(e.target.value)}
+                      placeholder="/images/tours/tour_apartment_living.jpg or https://..."
+                      className="w-full p-2 rounded-lg border border-slate-300 text-xs font-mono"
+                    />
+                  </div>
                 </div>
               </div>
 

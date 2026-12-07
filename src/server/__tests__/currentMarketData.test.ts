@@ -248,34 +248,86 @@ test('Current Bengaluru Rental Market Integration, Validation, ML/MCDA & UI Suit
     );
   });
 
-  await t.test('CurrentMarketPanel and PropertyMlPredictionPanel render aggregate benchmarks and freshness warning cleanly', async () => {
+  await t.test('CurrentMarketPanel renders honest stale-snapshot labels when stale and current labels only when current', async () => {
     const summary = await getCurrentMarketSummary();
-    const panelHtml = renderToStaticMarkup(
+    assert.equal(summary.freshness.status, 'stale_snapshot');
+
+    const staleHtml = renderToStaticMarkup(
       React.createElement(CurrentMarketPanel, {
         initialSummary: summary,
       })
     );
 
-    assert.ok(panelHtml.includes('Current Bengaluru Rental Market'));
-    assert.ok(panelHtml.includes('RentWise Bangalore Rent Index'));
-    assert.ok(panelHtml.includes('CC BY 4.0'));
-    assert.ok(panelHtml.includes('Snapshot Freshness Notice'));
-    assert.ok(panelHtml.includes('Koramangala'));
-    assert.ok(panelHtml.includes('₹42,000'));
-    assert.ok(panelHtml.includes('2026-11-13'));
+    assert.ok(!staleHtml.includes('Current Bengaluru Rental Market'));
+    assert.ok(!staleHtml.includes('Current Median'));
+    assert.ok(!staleHtml.includes('Source-Verified'));
+    assert.ok(!staleHtml.includes('Verified Snapshot'));
+    assert.ok(!staleHtml.includes('verified April–July'));
+    assert.ok(staleHtml.includes('Latest Available Market Snapshot'));
+    assert.ok(staleHtml.includes('Snapshot Median'));
+    assert.ok(staleHtml.includes('Stale Snapshot'));
+    assert.ok(staleHtml.includes('paused or unavailable'));
+    assert.ok(staleHtml.includes('RentWise Bangalore Rent Index'));
+    assert.ok(staleHtml.includes('CC BY 4.0'));
+    assert.ok(staleHtml.includes('Koramangala'));
+    assert.ok(staleHtml.includes('₹42,000'));
+    assert.ok(staleHtml.includes('2026-11-13'));
+
+    const currentHtml = renderToStaticMarkup(
+      React.createElement(CurrentMarketPanel, {
+        initialSummary: {
+          ...summary,
+          freshness: {
+            ...summary.freshness,
+            status: 'current',
+            liveIndexRowsCount: 31,
+            daysSinceLatestSnapshot: 1,
+            warningMessage: null,
+          },
+        },
+      })
+    );
+    assert.ok(currentHtml.includes('Current Bengaluru Rental Market'));
+    assert.ok(currentHtml.includes('Current Median'));
+    assert.ok(!currentHtml.includes('Stale Snapshot Notice'));
 
     const indiranagarProp = INITIAL_PROPERTIES.find((p) => p.id === 'PROP-BLR-006')!;
     const pred = predictRentForProperty(indiranagarProp);
     assert.ok(pred.currentMarketBenchmark?.matched);
+    assert.equal(pred.currentMarketBenchmark!.isStaleSnapshot, true);
 
-    const mlCardHtml = renderToStaticMarkup(
+    const mlStaleHtml = renderToStaticMarkup(
       React.createElement(PropertyMlPredictionPanel, {
         property: indiranagarProp,
         initialPrediction: pred,
       })
     );
-    assert.ok(mlCardHtml.includes('Current Market Benchmark'));
-    assert.ok(mlCardHtml.includes('2022 ML vs. Current Market'));
+    assert.ok(mlStaleHtml.includes('Latest Available Market Snapshot'));
+    assert.ok(mlStaleHtml.includes('Snapshot Median'));
+    assert.ok(mlStaleHtml.includes('Snapshot Date:'));
+    assert.ok(mlStaleHtml.includes('Stale Snapshot Notice:'));
+    assert.ok(!mlStaleHtml.includes('Current Market Benchmark'));
+    assert.ok(!mlStaleHtml.includes('Current Median Rent'));
+    assert.ok(!/verified/i.test(mlStaleHtml));
+
+    const mlCurrentHtml = renderToStaticMarkup(
+      React.createElement(PropertyMlPredictionPanel, {
+        property: indiranagarProp,
+        marketFreshness: { status: 'current' },
+        initialPrediction: {
+          ...pred,
+          currentMarketBenchmark: {
+            ...pred.currentMarketBenchmark!,
+            isStaleSnapshot: false,
+            staleNotice: null,
+          },
+        },
+      })
+    );
+    assert.ok(mlCurrentHtml.includes('Current Market Benchmark'));
+    assert.ok(mlCurrentHtml.includes('Current Median Rent'));
+    assert.ok(mlCurrentHtml.includes('2022 ML vs. Current Market'));
+    assert.ok(!mlCurrentHtml.includes('Latest Available Market Snapshot'));
   });
 
   await t.test('Supabase row mapper hydrates current_rental_market_benchmarks rows accurately', () => {

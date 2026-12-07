@@ -1,6 +1,8 @@
 import type { Property, RecommendationPreferences, VerificationStatus } from '../types/property.ts';
 import { INITIAL_PROPERTIES } from '../data/initialProperties.ts';
 import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../data/illustrativeDemoProperties.ts';
+import { COMPARATIVE_SAMPLE_PROPERTIES } from '../data/comparativeSampleProperties.ts';
+import { MARKETPLACE_EXPANSION_SAMPLE_PROPERTIES } from '../data/marketplaceDemoProperties.ts';
 import { resolvePropertyImageUrl } from './imageUtils.ts';
 import {
   isApprovedPublicProperty,
@@ -13,7 +15,7 @@ import type {
 
 const PROPERTIES_STORAGE_KEY = 'creds_bengaluru_properties_v2';
 const LEGACY_STORAGE_KEY = 'creds_bengaluru_properties_v1';
-const PREFERENCES_STORAGE_KEY = 'creds_user_preferences_v1';
+const PREFERENCES_STORAGE_KEY = 'creds_guest_preferences_v1';
 const COMPARE_STORAGE_KEY = 'creds_compare_ids_v1';
 
 export const DEFAULT_PREFERENCES: RecommendationPreferences = {
@@ -28,6 +30,9 @@ export const DEFAULT_PREFERENCES: RecommendationPreferences = {
   minCommunityScore: 75,
   preferredBhk: 'Any',
   preferredFurnishing: 'Any',
+  strictLocality: true,
+  strictCategory: true,
+  strictBudget: true,
   weights: {
     budget: 30,
     location: 25,
@@ -85,8 +90,40 @@ export const isPubliclyVisibleProperty = (p: Property): boolean => {
   return isApprovedPublicProperty(p);
 };
 
+export function dedupePropertiesById(props: Property[]): Property[] {
+  const seen = new Set<string>();
+  const unique: Property[] = [];
+  for (const prop of props) {
+    if (!prop || typeof prop.id !== 'string') continue;
+    const id = prop.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(prop);
+  }
+  return unique;
+}
+
+export function mergePropertyListsWithoutDuplicates(
+  primary: Property[],
+  secondary: Property[]
+): Property[] {
+  return dedupePropertiesById([...primary, ...secondary]);
+}
+
 export const getStoredProperties = (): Property[] => {
+  const defaultCatalog = [
+    ...INITIAL_PROPERTIES,
+    ...ILLUSTRATIVE_DEMO_PROPERTIES,
+    ...COMPARATIVE_SAMPLE_PROPERTIES,
+  ];
+
   try {
+    if (typeof localStorage === 'undefined') {
+      return dedupePropertiesById(sanitizeAndNormalizeProperties(defaultCatalog)).filter(
+        isPubliclyVisibleProperty
+      );
+    }
+
     let raw = localStorage.getItem(PROPERTIES_STORAGE_KEY);
     if (!raw) {
       const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
@@ -95,39 +132,45 @@ export const getStoredProperties = (): Property[] => {
       }
     }
 
-    const defaultCatalog = [...INITIAL_PROPERTIES, ...ILLUSTRATIVE_DEMO_PROPERTIES];
-
     if (!raw) {
-      const seeded = sanitizeAndNormalizeProperties(defaultCatalog);
+      const seeded = dedupePropertiesById(sanitizeAndNormalizeProperties(defaultCatalog));
       localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(seeded));
       return seeded.filter(isPubliclyVisibleProperty);
     }
 
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      const seeded = sanitizeAndNormalizeProperties(defaultCatalog);
+      const seeded = dedupePropertiesById(sanitizeAndNormalizeProperties(defaultCatalog));
       localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(seeded));
       return seeded.filter(isPubliclyVisibleProperty);
     }
 
-    const sanitized = sanitizeAndNormalizeProperties(parsed);
+    const merged = mergePropertyListsWithoutDuplicates(parsed as Property[], [
+      ...ILLUSTRATIVE_DEMO_PROPERTIES,
+      ...COMPARATIVE_SAMPLE_PROPERTIES,
+    ]);
+
+    const sanitized = dedupePropertiesById(sanitizeAndNormalizeProperties(merged));
     localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
     return sanitized.filter(isPubliclyVisibleProperty);
   } catch (err) {
     console.error('Failed reading properties from storage', err);
-    return sanitizeAndNormalizeProperties([
-      ...INITIAL_PROPERTIES,
-      ...ILLUSTRATIVE_DEMO_PROPERTIES,
-    ]).filter(isPubliclyVisibleProperty);
+    return dedupePropertiesById(sanitizeAndNormalizeProperties(defaultCatalog)).filter(
+      isPubliclyVisibleProperty
+    );
   }
 };
 
 export const saveProperties = (properties: Property[]) => {
   try {
-    const normalized = sanitizeAndNormalizeProperties(properties);
+    const normalized = dedupePropertiesById(sanitizeAndNormalizeProperties(properties));
     const publicOnly = normalized.filter(isPubliclyVisibleProperty);
-    localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(publicOnly));
-    window.dispatchEvent(new CustomEvent('properties-updated', { detail: publicOnly }));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(publicOnly));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('properties-updated', { detail: publicOnly }));
+    }
   } catch (err) {
     console.error('Failed saving properties to storage', err);
   }
@@ -137,15 +180,99 @@ export const saveProperties = (properties: Property[]) => {
 
 export type AuthFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
-export const fetchPublicPropertiesFromApi = async (): Promise<Property[]> => {
-  const res = await fetch('/api/properties', { credentials: 'include' });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to load published properties.');
+export interface PublicPropertiesLoadResult {
+  properties: Property[];
+  source: 'api' | 'local-fallback';
+  emptyBackendCatalog: boolean;
+  warning: string | null;
+}
+
+export const fetchPublicPropertiesWithStatus = async (options?: {
+  fetcher?: typeof fetch;
+  fallbackProperties?: Property[];
+}): Promise<PublicPropertiesLoadResult> => {
+  const fetcher = options?.fetcher ?? fetch;
+  const readSafeFallback = (): Property[] =>
+    dedupePropertiesById(
+      sanitizeAndNormalizeProperties(options?.fallbackProperties ?? getStoredProperties())
+    ).filter(isPubliclyVisibleProperty);
+
+  try {
+    const res = await fetcher('/api/properties', { credentials: 'include' });
+    let data: any = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+
+    if (!res.ok) {
+      const apiMsg =
+        data && typeof data.error === 'string' && data.error.trim()
+          ? data.error.trim()
+          : `Backend property service returned HTTP ${res.status}.`;
+      return {
+        properties: readSafeFallback(),
+        source: 'local-fallback',
+        emptyBackendCatalog: false,
+        warning: `${apiMsg} Displaying preserved Bengaluru sample listings.`,
+      };
+    }
+
+    if (!data || typeof data !== 'object' || !Array.isArray(data.properties)) {
+      return {
+        properties: readSafeFallback(),
+        source: 'local-fallback',
+        emptyBackendCatalog: false,
+        warning:
+          'Backend property service returned an unexpected response format. Displaying preserved Bengaluru sample listings.',
+      };
+    }
+
+    const normalizedApi = dedupePropertiesById(
+      sanitizeAndNormalizeProperties(data.properties as Property[])
+    );
+
+    if (normalizedApi.length === 0) {
+      // Do NOT overwrite valid local sample/cached properties with an empty array when
+      // the unfiltered catalog endpoint returns 0 rows (indicates uninitialized/unseeded DB).
+      const fallback = readSafeFallback();
+      return {
+        properties: fallback,
+        source: 'local-fallback',
+        emptyBackendCatalog: true,
+        warning:
+          'The backend returned 0 published properties (database initialization or seeding may be incomplete). Displaying local Bengaluru sample listings as a fallback.',
+      };
+    }
+
+    saveProperties(normalizedApi);
+    return {
+      properties: normalizedApi,
+      source: 'api',
+      emptyBackendCatalog: false,
+      warning: null,
+    };
+  } catch (err: any) {
+    const reason =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Unable to reach the backend property catalog.';
+    return {
+      properties: readSafeFallback(),
+      source: 'local-fallback',
+      emptyBackendCatalog: false,
+      warning: `${reason} Displaying preserved Bengaluru sample listings.`,
+    };
   }
-  const normalized = sanitizeAndNormalizeProperties(data.properties || []);
-  saveProperties(normalized);
-  return normalized;
+};
+
+export const fetchPublicPropertiesFromApi = async (): Promise<Property[]> => {
+  const result = await fetchPublicPropertiesWithStatus();
+  if (result.source !== 'api') {
+    throw new Error(result.warning || 'Failed to load published properties.');
+  }
+  return result.properties;
 };
 
 export interface HistoricalRentalRecord {
@@ -163,11 +290,21 @@ export interface HistoricalRentalRecord {
   pointOfContact: string;
 }
 
+export interface HistoricalDatasetMeta {
+  readonly datasetTitle: string;
+  readonly sourceCsvIdentifier: string;
+  readonly datasetPeriod: string;
+  readonly cleaningPipeline: string;
+  readonly unavailableFields: readonly string[];
+  readonly attributionGapNote: string;
+}
+
 export interface HistoricalInsightsResponse {
   records: HistoricalRentalRecord[];
   totalCount: number;
   source: 'supabase-postgres' | 'local-csv-fallback';
   notice: string;
+  readonly datasetMeta?: HistoricalDatasetMeta;
 }
 
 export const fetchHistoricalInsightsFromApi = async (): Promise<HistoricalInsightsResponse> => {
@@ -351,16 +488,30 @@ export const deletePropertyViaApi = async (
   }
 };
 
+export type AdminVerificationClientDecision =
+  | 'approve'
+  | 'reject'
+  | 'changes_requested'
+  | 'pending'
+  | 'publish'
+  | 'unpublish';
+
 export const verifyPropertyViaApi = async (
   authFetch: AuthFetchFn,
   id: string,
-  decision: 'approve' | 'reject' | 'changes_requested' | 'pending',
+  decision: AdminVerificationClientDecision,
   notes = '',
-  verificationStatus?: VerificationStatus
+  verificationStatus?: VerificationStatus,
+  isPublished?: boolean
 ): Promise<Property> => {
   const res = await authFetch(`/api/properties/${encodeURIComponent(id)}/verify`, {
     method: 'PATCH',
-    body: JSON.stringify({ decision, notes, verificationStatus }),
+    body: JSON.stringify({
+      decision,
+      notes,
+      verificationStatus,
+      ...(typeof isPublished === 'boolean' ? { isPublished } : {}),
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -391,6 +542,11 @@ export interface DbStatusInfo {
   sessionStore: string;
   reason: string | null;
   genuineProperties?: GenuineStorageStatusInfo;
+  preferencesPersistence?: {
+    storageMode: 'supabase-postgres' | 'supabase-unavailable' | 'local-fallback';
+    tablesReady: boolean;
+    reason?: string | null;
+  };
 }
 
 export interface MigrationReportInfo {
@@ -428,11 +584,17 @@ export interface VerificationLogItem {
   id: string;
   propertyId: string;
   actorUserId: string | null;
+  actorName?: string | null;
+  actorRole?: string | null;
+  actorEmail?: string | null;
+  eventType?: string;
   actionType?: 'csv_import' | 'details_verification' | 'availability_update' | 'edit' | string;
   previousStatus: string | null;
   newStatus: string;
   previousApproval: string | null;
   newApproval: string;
+  previousPublished?: boolean | null;
+  newPublished?: boolean | null;
   notes: string;
   createdAt: string;
 }
@@ -461,13 +623,21 @@ export const fetchDbStatusFromApi = async (): Promise<DbStatusInfo> => {
 
 export const fetchMigrationSqlFromApi = async (
   authFetch: AuthFetchFn
-): Promise<{ filename: string; sql: string }> => {
+): Promise<{
+  filename: string;
+  sql: string;
+  migrations?: Array<{ filename: string; sql: string }>;
+}> => {
   const res = await authFetch('/api/admin/db/migration-sql');
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Failed to load migration SQL.');
   }
-  return data as { filename: string; sql: string };
+  return data as {
+    filename: string;
+    sql: string;
+    migrations?: Array<{ filename: string; sql: string }>;
+  };
 };
 
 export const triggerDbMigrationFromApi = async (
@@ -964,23 +1134,26 @@ export const resetToDefaultData = (): Property[] => {
   const sanitized = sanitizeAndNormalizeProperties([
     ...INITIAL_PROPERTIES,
     ...ILLUSTRATIVE_DEMO_PROPERTIES,
+    ...COMPARATIVE_SAMPLE_PROPERTIES,
   ]).filter(isPubliclyVisibleProperty);
   localStorage.setItem(PROPERTIES_STORAGE_KEY, JSON.stringify(sanitized));
   window.dispatchEvent(new CustomEvent('properties-updated', { detail: sanitized }));
   return sanitized;
 };
 
-// Preferences Storage
+// Guest Browser Preferences Storage (authenticated users persist via Supabase API)
 export const getStoredPreferences = (): RecommendationPreferences => {
   try {
+    if (typeof localStorage === 'undefined') return DEFAULT_PREFERENCES;
     const raw = localStorage.getItem(PREFERENCES_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFERENCES;
+    const parsed = JSON.parse(raw);
     const merged: RecommendationPreferences = {
       ...DEFAULT_PREFERENCES,
-      ...JSON.parse(raw),
+      ...parsed,
       weights: {
         ...DEFAULT_PREFERENCES.weights,
-        ...(JSON.parse(raw)?.weights || {}),
+        ...(parsed?.weights || {}),
       },
     };
     const safeMax = Math.max(1000, Number(merged.maxBudget) || DEFAULT_PREFERENCES.maxBudget);
@@ -991,18 +1164,24 @@ export const getStoredPreferences = (): RecommendationPreferences => {
       maxBudget: safeMax,
       preferredBhk: merged.preferredBhk || 'Any',
       preferredFurnishing: merged.preferredFurnishing || 'Any',
+      strictLocality: merged.strictLocality !== false,
+      strictCategory: merged.strictCategory !== false,
+      strictBudget: merged.strictBudget !== false,
     };
   } catch {
     return DEFAULT_PREFERENCES;
   }
 };
 
-export const saveStoredPreferences = (prefs: RecommendationPreferences) => {
+export const saveStoredPreferences = (prefs: RecommendationPreferences): boolean => {
   try {
+    if (typeof localStorage === 'undefined') return false;
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
     window.dispatchEvent(new CustomEvent('preferences-updated', { detail: prefs }));
+    return true;
   } catch (err) {
     console.error('Failed saving preferences', err);
+    return false;
   }
 };
 
@@ -1029,3 +1208,103 @@ export const saveCompareIds = (ids: string[]) => {
     console.error('Failed saving compare list', err);
   }
 };
+
+// --- Startup Demo Upgrade Helpers ---
+
+export const getMarketplaceSampleProperties = (): Property[] => {
+  return dedupePropertiesById(
+    sanitizeAndNormalizeProperties(MARKETPLACE_EXPANSION_SAMPLE_PROPERTIES)
+  ).filter(isPubliclyVisibleProperty);
+};
+
+export const getFullMarketplaceFallbackProperties = (): Property[] => {
+  return mergePropertyListsWithoutDuplicates(
+    getStoredProperties(),
+    getMarketplaceSampleProperties()
+  );
+};
+
+export interface AdminPlatformAnalyticsResponse {
+  users: {
+    total: number;
+    seekers: number;
+    providers: number;
+    admins: number;
+    onboardedSeekers: number;
+    providerTypes: Record<string, number>;
+  };
+  listings: {
+    activeCatalogTotal: number;
+    publishedCount: number;
+    pendingApprovalCount: number;
+    sampleCount: number;
+    verifiedRealCount: number;
+    historicalArchivedCount: number;
+    buyCount: number;
+    rentCount: number;
+    staleCount: number;
+    marketplaceBreakdown: Record<string, number>;
+  };
+  engagement: {
+    totalEnquiries: number;
+    openEnquiries: number;
+    totalFeedbackCount: number;
+    reportedListingCount: number;
+    openReportsCount: number;
+    viewsByPropertyId: Record<string, number>;
+  };
+}
+
+export const recordPropertyViewViaApi = async (propertyId: string): Promise<void> => {
+  if (!propertyId || propertyId.startsWith('HIST-BLR-')) return;
+  try {
+    await fetch(`/api/properties/${encodeURIComponent(propertyId)}/view`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Non-blocking view telemetry
+  }
+};
+
+export const fetchProviderViewCountsFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<Record<string, number>> => {
+  try {
+    const res = await authFetch('/api/manage/view-counts');
+    if (!res.ok) return {};
+    const data = await res.json();
+    return (data.viewsById || {}) as Record<string, number>;
+  } catch {
+    return {};
+  }
+};
+
+export const reportPropertyViaApi = async (
+  authFetch: AuthFetchFn,
+  propertyId: string,
+  reason: string,
+  details: string
+): Promise<UserFeedbackItem> => {
+  const res = await authFetch(`/api/properties/${encodeURIComponent(propertyId)}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, details }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to submit listing report.');
+  }
+  return data.report as UserFeedbackItem;
+};
+
+export const fetchAdminPlatformAnalyticsFromApi = async (
+  authFetch: AuthFetchFn
+): Promise<AdminPlatformAnalyticsResponse> => {
+  const res = await authFetch('/api/admin/platform-analytics');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load platform analytics.');
+  }
+  return data as AdminPlatformAnalyticsResponse;
+};
+

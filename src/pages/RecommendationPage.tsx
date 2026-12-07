@@ -1,11 +1,18 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
+  MarketplaceCategory,
   PreferredBhkOption,
   PreferredFurnishingOption,
   Property,
   RecommendationPreferences,
   RecommendationResult,
+  TransactionType,
 } from '../types/property';
+import {
+  formatInrCompact,
+  getDisplayPriceInfo,
+  MARKETPLACE_CATEGORIES,
+} from '../utils/marketplaceHelpers';
 import {
   evaluateRecommendations,
   normalizeMcdaWeights,
@@ -50,15 +57,39 @@ import {
   DEFAULT_FALLBACK_IMAGE,
 } from '../utils/imageUtils';
 import { getDatasetCounts, getPropertySourceInfo } from '../utils/propertySource';
+import {
+  getPropertyDemoEnrichment,
+  PROVENANCE_STATE_META,
+} from '../utils/demoEnrichment';
+import { ProvenanceLegend } from '../components/common/ProvenanceLegend';
 
 interface RecommendationPageProps {
   properties: Property[];
   preferences: RecommendationPreferences;
   onUpdatePreferences: (prefs: RecommendationPreferences) => void;
+  onSavePreferences?: (
+    prefs: RecommendationPreferences
+  ) => Promise<{ preferences?: RecommendationPreferences; error?: string }>;
+  isAuthenticated?: boolean;
   onSelectProperty: (prop: Property, recResult?: RecommendationResult) => void;
   compareIds: string[];
   onToggleCompare: (id: string) => void;
+  savedPropertyIds?: string[];
+  onToggleSave?: (id: string) => void;
 }
+
+const BROAD_CATEGORY_BY_SEGMENT: Record<
+  MarketplaceCategory,
+  RecommendationPreferences['preferredCategory']
+> = {
+  'Residential Apartments': 'Residential',
+  'Independent Houses & Villas': 'Residential',
+  'PG & Co-Living': 'Student PG',
+  'Commercial Office Spaces': 'Commercial',
+  'Shops & Retail Spaces': 'Commercial',
+  'Plots & Land': 'Residential',
+  'Industrial Properties': 'Commercial',
+};
 
 const ARCHETYPE_BUDGET_DEFAULTS: Record<
   RecommendationPreferences['userType'],
@@ -74,12 +105,22 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
   properties,
   preferences,
   onUpdatePreferences,
+  onSavePreferences,
+  isAuthenticated = false,
   onSelectProperty,
   compareIds,
   onToggleCompare,
+  savedPropertyIds = [],
+  onToggleSave,
 }) => {
   const [userType, setUserType] = useState(preferences.userType);
   const [preferredCategory, setPreferredCategory] = useState(preferences.preferredCategory);
+  const [preferredTransactionType, setPreferredTransactionType] = useState<
+    TransactionType | 'All'
+  >(preferences.preferredTransactionType || 'All');
+  const [preferredMarketplaceCategory, setPreferredMarketplaceCategory] = useState<
+    MarketplaceCategory | 'All'
+  >(preferences.preferredMarketplaceCategory || 'All');
   const [targetLocality, setTargetLocality] = useState(preferences.targetLocality);
   const [minBudget, setMinBudget] = useState(
     Math.min(preferences.minBudget, preferences.maxBudget)
@@ -100,9 +141,17 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
   const [preferredFurnishing, setPreferredFurnishing] = useState<PreferredFurnishingOption>(
     preferences.preferredFurnishing || 'Any'
   );
+  const [strictLocality, setStrictLocality] = useState(preferences.strictLocality !== false);
+  const [strictCategory, setStrictCategory] = useState(preferences.strictCategory !== false);
+  const [strictBudget, setStrictBudget] = useState(preferences.strictBudget !== false);
   const [showAdvancedWeights, setShowAdvancedWeights] = useState(false);
   const [weights, setWeights] = useState(preferences.weights);
   const [expandedPropertyId, setExpandedPropertyId] = useState<string | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    type: 'ok' | 'err' | 'info';
+    message: string;
+  } | null>(null);
   const [mlPredictionsById, setMlPredictionsById] = useState<
     Record<string, RentPredictionResult>
   >({});
@@ -141,6 +190,8 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
     const safeMin = Math.min(safeMax, Math.max(0, Number(preferences.minBudget) || 0));
     setUserType(preferences.userType);
     setPreferredCategory(preferences.preferredCategory);
+    setPreferredTransactionType(preferences.preferredTransactionType || 'All');
+    setPreferredMarketplaceCategory(preferences.preferredMarketplaceCategory || 'All');
     setTargetLocality(preferences.targetLocality);
     setMinBudget(safeMin);
     setMaxBudget(safeMax);
@@ -152,6 +203,9 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
     );
     setPreferredBhk(preferences.preferredBhk || 'Any');
     setPreferredFurnishing(preferences.preferredFurnishing || 'Any');
+    setStrictLocality(preferences.strictLocality !== false);
+    setStrictCategory(preferences.strictCategory !== false);
+    setStrictBudget(preferences.strictBudget !== false);
     setWeights(preferences.weights);
   }, [preferences]);
 
@@ -175,6 +229,8 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
     forcePresetBudget = false
   ) => {
     setUserType(type);
+    setPreferredMarketplaceCategory('All');
+    setSaveFeedback(null);
     const suggested = ARCHETYPE_BUDGET_DEFAULTS[type];
 
     if (forcePresetBudget || !hasCustomBudget) {
@@ -230,10 +286,16 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
 
   const handleResetDefaults = () => {
     setHasCustomBudget(false);
+    setPreferredTransactionType('All');
+    setPreferredMarketplaceCategory('All');
     setTargetLocality('All Localities');
     setPreferredBhk('Any');
     setPreferredFurnishing('Any');
     setMinCommunityScore(75);
+    setStrictLocality(true);
+    setStrictCategory(true);
+    setStrictBudget(true);
+    setSaveFeedback(null);
     handleResetWeights();
     handleApplyPreset('Student', true);
   };
@@ -258,6 +320,8 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
     () => ({
       userType,
       preferredCategory,
+      preferredTransactionType,
+      preferredMarketplaceCategory,
       targetLocality,
       minBudget: Math.min(minBudget, maxBudget),
       maxBudget,
@@ -270,11 +334,16 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
           ? 'Any'
           : preferredBhk,
       preferredFurnishing,
+      strictLocality,
+      strictCategory,
+      strictBudget,
       weights,
     }),
     [
       userType,
       preferredCategory,
+      preferredTransactionType,
+      preferredMarketplaceCategory,
       targetLocality,
       minBudget,
       maxBudget,
@@ -284,6 +353,9 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
       minCommunityScore,
       preferredBhk,
       preferredFurnishing,
+      strictLocality,
+      strictCategory,
+      strictBudget,
       weights,
     ]
   );
@@ -306,9 +378,60 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
     [displayedResults]
   );
 
-  const handleSavePreferences = () => {
-    onUpdatePreferences(activePrefs);
-    saveStoredPreferences(activePrefs);
+  const handleSavePreferences = async () => {
+    setSaveFeedback(null);
+    setSavingPrefs(true);
+    try {
+      if (onSavePreferences) {
+        const result = await onSavePreferences(activePrefs);
+        if (result.error) {
+          setSaveFeedback({
+            type: 'err',
+            message: result.error,
+          });
+          return;
+        }
+        const saved = result.preferences || activePrefs;
+        onUpdatePreferences(saved);
+        setSaveFeedback({
+          type: 'ok',
+          message:
+            'Preferences saved to your account and will persist across page refreshes.',
+        });
+        return;
+      }
+
+      if (isAuthenticated) {
+        setSaveFeedback({
+          type: 'err',
+          message:
+            'Account preference persistence service is unavailable. Preferences were not saved.',
+        });
+        return;
+      }
+
+      onUpdatePreferences(activePrefs);
+      const ok = saveStoredPreferences(activePrefs);
+      if (!ok) {
+        setSaveFeedback({
+          type: 'err',
+          message: 'Failed to save guest preferences in browser storage.',
+        });
+        return;
+      }
+      setSaveFeedback({
+        type: 'info',
+        message:
+          'Saved in this browser for guest browsing. Sign in to save preferences permanently to your user account.',
+      });
+    } catch (err: any) {
+      setSaveFeedback({
+        type: 'err',
+        message: err?.message || 'Failed to save preferences. Please try again.',
+      });
+    } finally {
+      setSavingPrefs(false);
+    }
   };
 
   const totalWeights =
@@ -325,6 +448,7 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
   const renderRecommendationCard = (result: RecommendationResult) => {
     const isExpanded = expandedPropertyId === result.property.id;
     const sourceInfo = getPropertySourceInfo(result.property);
+    const enrichment = getPropertyDemoEnrichment(result.property);
     const updatedLabel = sourceInfo.lastUpdatedAt
       ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
           day: 'numeric',
@@ -348,40 +472,51 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
       >
         <div className="p-4 sm:p-5 flex flex-col md:flex-row gap-5 items-start">
           {/* Thumbnail */}
-          <div className="w-full md:w-44 h-36 rounded-xl overflow-hidden bg-slate-100 shrink-0 relative">
-            <img
-              src={resolvePropertyImageUrl(result.property.imageUrl, result.property.category)}
-              alt={result.property.name}
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const target = e.currentTarget;
-                const catFallback =
-                  CATEGORY_FALLBACK_IMAGES[result.property.category] || DEFAULT_FALLBACK_IMAGE;
-                if (
-                  target.src.includes(catFallback) ||
-                  target.src.endsWith(DEFAULT_FALLBACK_IMAGE)
-                ) {
-                  target.src = DEFAULT_FALLBACK_IMAGE;
-                } else {
-                  target.src = catFallback;
-                }
-              }}
-              className="w-full h-full object-cover"
-            />
-            <div
-              className={`absolute top-2 left-2 text-white text-[11px] font-bold px-2 py-0.5 rounded shadow-xs ${
-                isOverBudgetAlt
-                  ? 'bg-amber-700'
+          <div className="w-full md:w-44 shrink-0 space-y-1">
+            <div className="w-full h-36 rounded-xl overflow-hidden bg-slate-100 relative border border-slate-200">
+              <img
+                src={enrichment.image.imageUrl || resolvePropertyImageUrl(result.property.imageUrl, result.property.category)}
+                alt={result.property.name}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  const catFallback =
+                    enrichment.image.fallbackUrl ||
+                    CATEGORY_FALLBACK_IMAGES[result.property.category] ||
+                    DEFAULT_FALLBACK_IMAGE;
+                  if (
+                    target.src.includes(catFallback) ||
+                    target.src.endsWith(DEFAULT_FALLBACK_IMAGE)
+                  ) {
+                    target.src = DEFAULT_FALLBACK_IMAGE;
+                  } else {
+                    target.src = catFallback;
+                  }
+                }}
+                className="w-full h-full object-cover"
+              />
+              <div
+                className={`absolute top-2 left-2 text-white text-[11px] font-bold px-2 py-0.5 rounded shadow-xs ${
+                  isOverBudgetAlt
+                    ? 'bg-amber-700'
+                    : isPartialAlt
+                      ? 'bg-slate-700'
+                      : 'bg-[#144234]'
+                }`}
+              >
+                {isOverBudgetAlt
+                  ? `Over-Budget Alternative #${result.rank}`
                   : isPartialAlt
-                    ? 'bg-slate-700'
-                    : 'bg-[#144234]'
+                    ? `Relaxed Alternative #${result.rank}`
+                    : `Exact Match · Rank #${result.rank}`}
+              </div>
+            </div>
+            <div
+              className={`text-[10px] leading-tight px-2 py-1 rounded border ${
+                PROVENANCE_STATE_META[enrichment.image.provenanceState].surfaceClass
               }`}
             >
-              {isOverBudgetAlt
-                ? `Over-Budget Alternative #${result.rank}`
-                : isPartialAlt
-                  ? `Partial Alternative #${result.rank}`
-                  : `Exact Match · Rank #${result.rank}`}
+              {enrichment.image.label}
             </div>
           </div>
 
@@ -439,33 +574,51 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
 
             {/* Structured Core Explanation Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/70">
+              {(() => {
+                const priceDisplay = getDisplayPriceInfo(result.property);
+                return (
+                  <>
+                    <div>
+                      <span className="text-slate-500">
+                        {priceDisplay.transactionType === 'Buy' ? 'Asking Price: ' : 'Monthly Rent: '}
+                      </span>
+                      <strong className="font-mono text-[#144234]">
+                        {priceDisplay.formattedPrimary}
+                        {priceDisplay.transactionType === 'Rent' ? '/mo' : ''}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Budget Match: </span>
+                      {result.budgetStatus === 'over_budget' ? (
+                        <strong className="text-rose-700">
+                          Exceeds by {formatInrCompact(result.budgetExcessAmount)} (+
+                          {result.budgetExcessPercent.toFixed(1)}%)
+                        </strong>
+                      ) : result.budgetStatus === 'within_budget' ? (
+                        <strong className="text-emerald-700">
+                          Within budget ({formatInrCompact(Math.max(0, maxBudget - priceDisplay.amount))}{' '}
+                          buffer)
+                        </strong>
+                      ) : result.budgetStatus === 'below_min_budget' ? (
+                        <strong className="text-emerald-700">Within ceiling (below min target)</strong>
+                      ) : (
+                        <strong className="text-amber-700">Unknown</strong>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
               <div>
-                <span className="text-slate-500">Monthly Rent: </span>
-                <strong className="font-mono text-[#144234]">
-                  ₹{result.property.rent.toLocaleString('en-IN')}/mo
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Budget Match: </span>
-                {result.budgetStatus === 'over_budget' ? (
-                  <strong className="text-rose-700">
-                    Exceeds by ₹{result.budgetExcessAmount.toLocaleString('en-IN')} (+
-                    {result.budgetExcessPercent.toFixed(1)}%)
-                  </strong>
-                ) : result.budgetStatus === 'within_budget' ? (
-                  <strong className="text-emerald-700">
-                    Within budget (₹{(maxBudget - result.property.rent).toLocaleString('en-IN')}{' '}
-                    buffer)
-                  </strong>
-                ) : result.budgetStatus === 'below_min_budget' ? (
-                  <strong className="text-emerald-700">Within ceiling (below min target)</strong>
-                ) : (
-                  <strong className="text-amber-700">Unknown</strong>
-                )}
-              </div>
-              <div>
-                <span className="text-slate-500">Type & BHK: </span>
+                <span className="text-slate-500">Type &amp; BHK: </span>
                 <strong className="text-slate-800">{result.propertyTypeLabel}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Area: </span>
+                <strong className="font-mono text-slate-800">
+                  {result.property.specs?.areaSqFt > 0
+                    ? `${result.property.specs.areaSqFt.toLocaleString('en-IN')} sq.ft`
+                    : 'Not specified'}
+                </strong>
               </div>
               <div>
                 <span className="text-slate-500">Furnishing: </span>
@@ -483,13 +636,13 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
               <div>
                 <span className="text-slate-500">Amenities Matched: </span>
                 <strong className="text-slate-800">
-                  {result.breakdown.amenities.isUnknown
+                  {result.breakdown.amenities.isUnknown || !enrichment.amenities.available
                     ? 'Unavailable'
                     : requiredAmenities.length > 0
                       ? `${result.breakdown.amenities.matched.length}/${requiredAmenities.length} (${
                           result.breakdown.amenities.matched.join(', ') || 'None'
                         })`
-                      : `${result.property.amenities.length} bundled`}
+                      : `${enrichment.amenities.amenities.length} (${enrichment.amenities.label})`}
                 </strong>
               </div>
               <div>
@@ -503,7 +656,24 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                         : 'text-slate-700'
                   }
                 >
-                  {result.communityStatusLabel}
+                  {enrichment.community.available && enrichment.community.scoreOutOfTen !== null
+                    ? `${enrichment.community.scoreOutOfTen.toFixed(1)}/10 · ${enrichment.community.label}`
+                    : result.communityStatusLabel}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Security Deposit: </span>
+                <strong className="font-mono text-slate-800">
+                  {enrichment.deposit.displayValue}
+                </strong>
+                <span className="text-[10px] text-slate-500 ml-1">
+                  ({enrichment.deposit.label})
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500">GPS Precision: </span>
+                <strong className={PROVENANCE_STATE_META[enrichment.coordinates.provenanceState].textClass}>
+                  {enrichment.coordinates.label}
                 </strong>
               </div>
               {result.mlValuation && (
@@ -571,6 +741,12 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                     <span>{reason}</span>
                   </li>
                 ))}
+                {result.relaxedConstraints && result.relaxedConstraints.length > 0 && (
+                  <li className="flex items-start gap-1.5 text-amber-800 font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <span>{result.relaxedConstraints.join(' · ')}</span>
+                  </li>
+                )}
                 {result.mismatchReasons.map((reason, idx) => (
                   <li key={`m-${idx}`} className="flex items-start gap-1.5 text-rose-700">
                     <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
@@ -586,6 +762,23 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                 <span>
                   Unavailable data (not evaluated or penalized): {result.unknownFactors.join(', ')}.
                 </span>
+              </div>
+            )}
+
+            {result.explainableSummary && (
+              <div className="text-[11px] bg-[#144234]/5 border border-[#144234]/20 text-slate-700 px-3 py-2 rounded-lg space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[#144234]">
+                  <span>Decision Confidence: {result.explainableSummary.confidenceLevel}</span>
+                  <span className="text-[10px] font-mono text-slate-600">
+                    {result.explainableSummary.dataFreshnessLabel}
+                  </span>
+                </div>
+                <p className="leading-relaxed">{result.explainableSummary.narrative}</p>
+                {result.explainableSummary.tradeOffs.length > 0 && (
+                  <p className="text-[10px] text-amber-800 font-medium">
+                    Trade-off: {result.explainableSummary.tradeOffs.join(' · ')}
+                  </p>
+                )}
               </div>
             )}
 
@@ -612,6 +805,20 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
               </button>
 
               <div className="flex items-center gap-2">
+                {onToggleSave && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSave(result.property.id)}
+                    className={`p-1.5 text-xs rounded transition-colors border ${
+                      savedPropertyIds.includes(result.property.id)
+                        ? 'bg-emerald-50 text-[#144234] border-[#144234]/30 font-semibold'
+                        : 'text-slate-600 hover:bg-slate-100 border-slate-200'
+                    }`}
+                  >
+                    {savedPropertyIds.includes(result.property.id) ? 'Saved' : 'Save'}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => onToggleCompare(result.property.id)}
@@ -740,6 +947,8 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
         </div>
       </div>
 
+      <ProvenanceLegend compact />
+
       {/* Main Grid: Input Wizard (Left 5 cols) + Ranked Recommendations (Right 7 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Preference Input Form */}
@@ -813,6 +1022,71 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
             </p>
           </div>
 
+          {/* Transaction Intent & Segment */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Transaction Intent
+              </label>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-50 rounded-lg border border-slate-200">
+                {(['All', 'Rent', 'Buy'] as const).map((tx) => (
+                  <button
+                    key={tx}
+                    type="button"
+                    onClick={() => {
+                      setPreferredTransactionType(tx);
+                      if (tx === 'Buy' && maxBudget < 1000000) {
+                        setMinBudget(4000000);
+                        setMaxBudget(25000000);
+                        setHasCustomBudget(true);
+                      } else if (tx === 'Rent' && maxBudget > 1000000) {
+                        setMinBudget(10000);
+                        setMaxBudget(60000);
+                        setHasCustomBudget(true);
+                      }
+                    }}
+                    className={`text-[11px] py-1.5 rounded-md font-medium transition-colors ${
+                      preferredTransactionType === tx
+                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {tx === 'All' ? 'All' : tx}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Marketplace Segment
+              </label>
+              <select
+                value={preferredMarketplaceCategory}
+                onChange={(e) => {
+                  const seg = e.target.value as MarketplaceCategory | 'All';
+                  setPreferredMarketplaceCategory(seg);
+                  if (seg !== 'All') {
+                    const broad = BROAD_CATEGORY_BY_SEGMENT[seg];
+                    if (preferredCategory !== 'All' && broad && broad !== preferredCategory) {
+                      setPreferredCategory(broad);
+                      if (broad !== 'Residential') setPreferredBhk('Any');
+                    }
+                  }
+                  setSaveFeedback(null);
+                }}
+                className="w-full text-xs p-2 rounded-lg bg-slate-50 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#144234]"
+              >
+                <option value="All">All 7 Segments</option>
+                {MARKETPLACE_CATEGORIES.map((seg) => (
+                  <option key={seg} value={seg}>
+                    {seg}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           {/* Target Category */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 block">Target Category</label>
@@ -821,7 +1095,20 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                 <button
                   key={cat}
                   type="button"
-                  onClick={() => setPreferredCategory(cat)}
+                  onClick={() => {
+                    setPreferredCategory(cat);
+                    if (
+                      cat !== 'All' &&
+                      preferredMarketplaceCategory !== 'All' &&
+                      BROAD_CATEGORY_BY_SEGMENT[preferredMarketplaceCategory] !== cat
+                    ) {
+                      setPreferredMarketplaceCategory('All');
+                    }
+                    if (cat === 'Student PG' || cat === 'Commercial') {
+                      setPreferredBhk('Any');
+                    }
+                    setSaveFeedback(null);
+                  }}
                   className={`text-[11px] py-1.5 rounded-md font-medium transition-colors ${
                     preferredCategory === cat
                       ? 'bg-white text-slate-900 shadow-xs font-semibold'
@@ -896,10 +1183,14 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
           <div className="space-y-2.5 p-3 rounded-xl bg-slate-50/70 border border-slate-200">
             <div className="flex items-center justify-between text-xs">
               <label className="font-semibold text-slate-700">
-                Exact Monthly Budget Range (₹)
+                {preferredTransactionType === 'Buy'
+                  ? 'Asking Price Range (₹)'
+                  : 'Exact Monthly Budget Range (₹)'}
               </label>
               <span className="font-mono tabular-nums font-bold text-[#144234]">
-                ₹{minBudget.toLocaleString('en-IN')} – ₹{maxBudget.toLocaleString('en-IN')}
+                {preferredTransactionType === 'Buy'
+                  ? `${formatInrCompact(minBudget)} – ${formatInrCompact(maxBudget)}`
+                  : `₹${minBudget.toLocaleString('en-IN')} – ₹${maxBudget.toLocaleString('en-IN')}`}
               </span>
             </div>
 
@@ -912,7 +1203,7 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                   type="number"
                   min={0}
                   max={maxBudget}
-                  step={500}
+                  step={preferredTransactionType === 'Buy' ? 500000 : 500}
                   value={minBudget}
                   onChange={(e) => handleMinBudgetChange(Number(e.target.value))}
                   aria-label="Minimum monthly budget"
@@ -926,8 +1217,8 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
                 <input
                   type="number"
                   min={1000}
-                  max={500000}
-                  step={500}
+                  max={preferredTransactionType === 'Buy' ? 100000000 : 500000}
+                  step={preferredTransactionType === 'Buy' ? 500000 : 500}
                   value={maxBudget}
                   onChange={(e) => handleMaxBudgetChange(Number(e.target.value))}
                   aria-label="Maximum monthly budget"
@@ -938,16 +1229,22 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
 
             <input
               type="range"
-              min={4000}
-              max={220000}
-              step={500}
-              value={Math.min(220000, Math.max(4000, maxBudget))}
+              min={preferredTransactionType === 'Buy' ? 2000000 : 4000}
+              max={preferredTransactionType === 'Buy' ? 50000000 : 220000}
+              step={preferredTransactionType === 'Buy' ? 500000 : 500}
+              value={
+                preferredTransactionType === 'Buy'
+                  ? Math.min(50000000, Math.max(2000000, maxBudget))
+                  : Math.min(220000, Math.max(4000, maxBudget))
+              }
               onChange={(e) => handleMaxBudgetChange(Number(e.target.value))}
               className="w-full accent-[#144234] cursor-pointer"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 font-mono">
               <span>Strict max filter enabled</span>
-              {preferredCategory === 'Commercial' && maxBudget < 45000 ? (
+              {preferredTransactionType === 'Buy' ? (
+                <span>₹20 L – ₹5.00 Cr</span>
+              ) : preferredCategory === 'Commercial' && maxBudget < 45000 ? (
                 <button
                   type="button"
                   onClick={() => handleMaxBudgetChange(180000)}
@@ -1012,6 +1309,43 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
             />
             <p className="text-[10px] text-slate-500">
               Listings below threshold or lacking community data are excluded from exact matches.
+            </p>
+          </div>
+
+          {/* Strict Matching Eligibility Controls */}
+          <div className="space-y-2 p-3 rounded-xl bg-slate-50/70 border border-slate-200">
+            <div className="text-xs font-semibold text-slate-700">
+              Strict Eligibility Constraints
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={strictLocality}
+                onChange={(e) => setStrictLocality(e.target.checked)}
+                className="rounded accent-[#144234] w-4 h-4"
+              />
+              <span>Strict locality matching (only show selected locality as exact matches)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={strictCategory}
+                onChange={(e) => setStrictCategory(e.target.checked)}
+                className="rounded accent-[#144234] w-4 h-4"
+              />
+              <span>Strict property category (never mix other categories into exact matches)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={strictBudget}
+                onChange={(e) => setStrictBudget(e.target.checked)}
+                className="rounded accent-[#144234] w-4 h-4"
+              />
+              <span>Strict maximum budget ceiling</span>
+            </label>
+            <p className="text-[10px] text-slate-500">
+              Exact matches always obey your selected locality, category, and max budget. Unchecking a strict box lets separately labelled Relaxed Alternatives appear when zero exact matches exist.
             </p>
           </div>
 
@@ -1132,12 +1466,35 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
 
           <button
             type="button"
-            onClick={handleSavePreferences}
-            className="w-full py-2.5 text-xs font-semibold text-white bg-[#144234] hover:bg-[#1B5441] rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2"
+            disabled={savingPrefs}
+            onClick={() => void handleSavePreferences()}
+            className="w-full py-2.5 text-xs font-semibold text-white bg-[#144234] hover:bg-[#1B5441] disabled:opacity-60 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Save Preferences & Recompute</span>
+            <span>{savingPrefs ? 'Saving Preferences...' : 'Save Preferences & Recompute'}</span>
           </button>
+
+          {saveFeedback && (
+            <div
+              role={saveFeedback.type === 'err' ? 'alert' : 'status'}
+              className={`rounded-xl px-3 py-2.5 text-xs border flex items-start gap-2 ${
+                saveFeedback.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : saveFeedback.type === 'err'
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              {saveFeedback.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              ) : saveFeedback.type === 'err' ? (
+                <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+              ) : (
+                <Info className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+              )}
+              <span className="leading-relaxed">{saveFeedback.message}</span>
+            </div>
+          )}
         </div>
 
         {/* Right Column: Ranked Property Recommendations */}
@@ -1187,11 +1544,34 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
               </div>
 
               {evaluation.nearbyAlternatives.length === 0 && (
-                <div className="pt-2 border-t border-amber-200/70 text-xs text-amber-900">
-                  Tip: Increase your maximum budget ceiling, switch category to{' '}
-                  <strong>Any</strong>, or relax BHK/furnishing/community filters to explore
-                  available public listings. Far-above-budget listings (&gt;50% over ceiling) are
-                  intentionally hidden.
+                <div className="pt-2 border-t border-amber-200/70 text-xs text-amber-900 space-y-2">
+                  <div>
+                    Tip: Increase your maximum budget ceiling, switch category to{' '}
+                    <strong>Any</strong>, or relax locality/category/BHK filters below to explore
+                    relaxed alternatives. Unrelated listings are never mixed into exact matches.
+                  </div>
+                  {(strictLocality || strictCategory || strictBudget) && (
+                    <div className="flex flex-wrap gap-2">
+                      {targetLocality !== 'All Localities' && strictLocality && (
+                        <button
+                          type="button"
+                          onClick={() => setStrictLocality(false)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100/70 transition-colors"
+                        >
+                          Preview Relaxed Locality Alternatives
+                        </button>
+                      )}
+                      {preferredCategory !== 'All' && strictCategory && (
+                        <button
+                          type="button"
+                          onClick={() => setStrictCategory(false)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100/70 transition-colors"
+                        >
+                          Preview Relaxed Category Alternatives
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1207,10 +1587,42 @@ export const RecommendationPage: React.FC<RecommendationPageProps> = ({
             </div>
           )}
 
-          {/* Ranked List (Exact Matches or Explicitly Labelled Nearby Alternatives) */}
+          {evaluation.hasExactMatches && evaluation.exactMatches.length === 1 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-start gap-2.5 text-xs text-slate-700">
+              <Info className="w-4 h-4 text-[#144234] shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-slate-900">
+                  Only 1 strictly eligible property matched all your active criteria.
+                </span>{' '}
+                Unrelated listings are never padded as exact matches. Widen your locality, budget ceiling, BHK, or community score threshold if you want 2 or more recommendations to compare side by side.
+              </div>
+            </div>
+          )}
+
+          {/* Ranked List (Exact Matches or Explicitly Labelled Nearby Over-Budget Alternatives) */}
           <div className="space-y-4">
             {displayedResults.map((result) => renderRecommendationCard(result))}
           </div>
+
+          {/* Separately Labelled Relaxed Alternatives Section */}
+          {!evaluation.hasExactMatches && evaluation.relaxedAlternatives.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs font-bold uppercase tracking-wider text-slate-800 bg-slate-100 border border-slate-300 px-3.5 py-2.5 rounded-xl">
+                <span>
+                  Relaxed Alternatives ({evaluation.relaxedAlternatives.length}) · Constraints Relaxed
+                </span>
+                <span className="font-mono text-[11px] text-slate-600">Not Exact Matches</span>
+              </div>
+              {evaluation.relaxedSummary && (
+                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+                  {evaluation.relaxedSummary}
+                </p>
+              )}
+              <div className="space-y-4">
+                {evaluation.relaxedAlternatives.map((result) => renderRecommendationCard(result))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

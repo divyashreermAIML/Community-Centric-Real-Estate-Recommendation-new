@@ -5,26 +5,34 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  MarketplaceCategory,
   Property,
   PropertyCategory,
   RecommendationPreferences,
   RecommendationResult,
 } from './types/property';
+import { MARKETPLACE_CATEGORIES } from './utils/marketplaceHelpers';
 import { useAuth } from './context/AuthContext';
 import { derivePreferencesFromUser } from './utils/profilePreferences';
-import { 
-  getStoredProperties, 
-  getStoredPreferences, 
-  getCompareIds, 
-  saveCompareIds, 
+import { AlertTriangle, X } from 'lucide-react';
+import type { SeekerOnboardingPreferences } from './types/auth';
+import {
+  DEFAULT_PREFERENCES,
+  getStoredProperties,
+  getStoredPreferences,
+  getCompareIds,
+  saveCompareIds,
   saveStoredPreferences,
-  fetchPublicPropertiesFromApi
+  fetchPublicPropertiesWithStatus,
+  getFullMarketplaceFallbackProperties,
+  recordPropertyViewViaApi,
 } from './utils/storage';
 import { calculatePropertySuitability } from './utils/recommendationEngine';
 import { Navbar } from './components/layout/Navbar';
 import { PropertyModal } from './components/common/PropertyModal';
 import { CompareBar } from './components/common/CompareBar';
 import { ProtectedView } from './components/auth/ProtectedView';
+import { SeekerOnboardingModal } from './components/onboarding/SeekerOnboardingModal';
 
 // Pages
 import { HomePage } from './pages/HomePage';
@@ -37,11 +45,20 @@ import { HistoricalInsightsPage } from './pages/HistoricalInsightsPage';
 import { ManagementPage } from './pages/ManagementPage';
 import { AuthPage } from './pages/AuthPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { VirtualToursPage } from './pages/VirtualToursPage';
+import { PropertyIntelligencePage } from './pages/PropertyIntelligencePage';
 
 export default function App() {
-  const { user, isLoading: authLoading } = useAuth();
+  const {
+    user,
+    isLoading: authLoading,
+    onboardingPreferences,
+    savedPropertyIds,
+    saveRecommendationPreferences,
+    toggleSavedProperty,
+  } = useAuth();
   const [activeTab, setActiveTab] = useState<string>('home');
-  const [properties, setProperties] = useState<Property[]>(getStoredProperties);
+  const [properties, setProperties] = useState<Property[]>(getFullMarketplaceFallbackProperties);
   const [preferences, setPreferences] = useState<RecommendationPreferences>(getStoredPreferences);
   const [compareIds, setCompareIds] = useState<string[]>(getCompareIds);
   const [searchLocalityPreset, setSearchLocalityPreset] = useState<string | undefined>(undefined);
@@ -49,34 +66,114 @@ export default function App() {
     PropertyCategory | 'All' | undefined
   >(undefined);
 
-  // Modal inspection state
+  // Modal inspection & onboarding state
   const [modalProperty, setModalProperty] = useState<Property | null>(null);
   const [modalSuitability, setModalSuitability] = useState<RecommendationResult | null>(null);
   const [mapTargetProperty, setMapTargetProperty] = useState<Property | null>(null);
+  const [intelligenceTargetProperty, setIntelligenceTargetProperty] =
+    useState<Property | null>(null);
+  const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
+  const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
+  const isRefreshingPropsRef = useRef(false);
+  const hydratedUserIdRef = useRef<string | null>(null);
   const preferencesRef = useRef<RecommendationPreferences>(preferences);
   preferencesRef.current = preferences;
 
   const refreshPublicProperties = useCallback(async () => {
+    if (isRefreshingPropsRef.current) return;
+    isRefreshingPropsRef.current = true;
     try {
-      const latest = await fetchPublicPropertiesFromApi();
-      setProperties(latest);
-    } catch {
-      // Fall back to local cache if backend unavailable
-      setProperties(getStoredProperties());
+      const result = await fetchPublicPropertiesWithStatus({
+        fallbackProperties: getFullMarketplaceFallbackProperties(),
+      });
+      setProperties(result.properties);
+      setCatalogWarning(result.warning);
+    } finally {
+      isRefreshingPropsRef.current = false;
     }
   }, []);
 
-  // Automatically sync signed-in user's persona & preferred locality into MCDA preferences
+  // Hydrate per-user saved recommendation preferences on session restore / sign-in without overwriting
+  // customized preferences with generic persona defaults. Isolate guest vs signed-in preferences cleanly.
   useEffect(() => {
+    if (authLoading) return;
+
     if (!user) {
+      if (hydratedUserIdRef.current !== null) {
+        hydratedUserIdRef.current = null;
+        setPreferences(getStoredPreferences());
+      }
       setSearchLocalityPreset(undefined);
       setSearchCategoryPreset(undefined);
       return;
     }
-    const derived = derivePreferencesFromUser(user, preferencesRef.current);
-    setPreferences(derived);
-    saveStoredPreferences(derived);
-  }, [user?.id, user?.persona, user?.preferredLocality]);
+
+    const isNewUserSession = hydratedUserIdRef.current !== user.id;
+    hydratedUserIdRef.current = user.id;
+
+    if (user.recommendationPreferences) {
+      setPreferences(user.recommendationPreferences);
+      return;
+    }
+
+    if (
+      isNewUserSession &&
+      user.onboardingPreferences &&
+      user.onboardingPreferences.completed &&
+      !user.onboardingPreferences.skipped
+    ) {
+      const onboarding = user.onboardingPreferences;
+      const inferredCategory: PropertyCategory | 'All' =
+        onboarding.selectedCategories.includes('PG & Co-Living')
+          ? 'Student PG'
+          : onboarding.selectedCategories.some(
+                (c) =>
+                  c === 'Commercial Office Spaces' ||
+                  c === 'Shops & Retail Spaces' ||
+                  c === 'Industrial Properties'
+              )
+            ? 'Commercial'
+            : onboarding.selectedCategories.length > 0
+              ? 'Residential'
+              : 'All';
+      const firstSelectedSeg = onboarding.selectedCategories.find((c): c is MarketplaceCategory =>
+        (MARKETPLACE_CATEGORIES as readonly string[]).includes(c)
+      );
+      setPreferences({
+        ...DEFAULT_PREFERENCES,
+        targetLocality: onboarding.preferredLocalities[0] || DEFAULT_PREFERENCES.targetLocality,
+        preferredCategory: inferredCategory,
+        preferredMarketplaceCategory: firstSelectedSeg || 'All',
+        preferredTransactionType: onboarding.selectedPurposes.includes('Buy')
+          ? 'Buy'
+          : onboarding.selectedPurposes.includes('Rent')
+            ? 'Rent'
+            : 'All',
+        minBudget: Number(onboarding.minBudget) || 0,
+        maxBudget: Number(onboarding.maxBudget) || DEFAULT_PREFERENCES.maxBudget,
+        preferredBhk: (onboarding.preferredBhk as RecommendationPreferences['preferredBhk']) || 'Any',
+        preferredFurnishing:
+          (onboarding.preferredFurnishing as RecommendationPreferences['preferredFurnishing']) ||
+          'Any',
+        requiredAmenities:
+          onboarding.preferredAmenities.length > 0
+            ? onboarding.preferredAmenities
+            : DEFAULT_PREFERENCES.requiredAmenities,
+      });
+      return;
+    }
+
+    if (isNewUserSession) {
+      setPreferences(derivePreferencesFromUser(user, DEFAULT_PREFERENCES));
+    }
+  }, [
+    authLoading,
+    user?.id,
+    user?.recommendationPreferences,
+    user?.onboardingPreferences,
+    user?.persona,
+    user?.preferredLocality,
+  ]);
 
   // If authenticated user lands on auth tab (e.g. session restore or browser nav), route to main explorer (or management portal for owner/admin)
   useEffect(() => {
@@ -140,11 +237,66 @@ export default function App() {
 
   const handleOpenPropertyModal = (prop: Property, recResult?: RecommendationResult) => {
     setModalProperty(prop);
+    void recordPropertyViewViaApi(prop.id);
     if (recResult) {
       setModalSuitability(recResult);
     } else {
       // Calculate suitability on the fly with active preferences
       setModalSuitability(calculatePropertySuitability(prop, preferences));
+    }
+  };
+
+  const handleOpenIntelligence = (prop: Property) => {
+    setIntelligenceTargetProperty(prop);
+    setModalProperty(null);
+    setActiveTab('intelligence');
+  };
+
+  const handleOnboardingApplied = (saved: SeekerOnboardingPreferences) => {
+    const inferredCategory: PropertyCategory | 'All' = saved.selectedCategories.includes(
+      'PG & Co-Living'
+    )
+      ? 'Student PG'
+      : saved.selectedCategories.some(
+            (c) =>
+              c === 'Commercial Office Spaces' ||
+              c === 'Shops & Retail Spaces' ||
+              c === 'Industrial Properties'
+          )
+        ? 'Commercial'
+        : saved.selectedCategories.length > 0
+          ? 'Residential'
+          : preferences.preferredCategory;
+
+    const firstSelectedSeg = saved.selectedCategories.find((c): c is MarketplaceCategory =>
+      (MARKETPLACE_CATEGORIES as readonly string[]).includes(c)
+    );
+
+    const nextPrefs: RecommendationPreferences = {
+      ...preferencesRef.current,
+      targetLocality: saved.preferredLocalities[0] || preferencesRef.current.targetLocality,
+      preferredCategory: inferredCategory,
+      preferredMarketplaceCategory: firstSelectedSeg || 'All',
+      preferredTransactionType: saved.selectedPurposes.includes('Buy')
+        ? 'Buy'
+        : saved.selectedPurposes.includes('Rent')
+          ? 'Rent'
+          : 'All',
+      minBudget: Number(saved.minBudget) || 0,
+      maxBudget: Number(saved.maxBudget) || preferencesRef.current.maxBudget,
+      preferredBhk: (saved.preferredBhk as RecommendationPreferences['preferredBhk']) || 'Any',
+      preferredFurnishing:
+        (saved.preferredFurnishing as RecommendationPreferences['preferredFurnishing']) || 'Any',
+      requiredAmenities:
+        saved.preferredAmenities.length > 0
+          ? saved.preferredAmenities
+          : preferencesRef.current.requiredAmenities,
+    };
+    setPreferences(nextPrefs);
+    if (user) {
+      void saveRecommendationPreferences(nextPrefs);
+    } else {
+      saveStoredPreferences(nextPrefs);
     }
   };
 
@@ -182,10 +334,47 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 pt-6">
+        {catalogWarning && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-4">
+            <div
+              role="status"
+              className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex items-start justify-between gap-3 shadow-2xs"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold">Backend Catalog Sync Warning</div>
+                  <p className="text-amber-900/90 leading-relaxed">{catalogWarning}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void refreshPublicProperties()}
+                  className="px-2.5 py-1 rounded-lg bg-amber-900/10 hover:bg-amber-900/15 font-semibold text-amber-950 transition-colors"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogWarning(null)}
+                  aria-label="Dismiss warning"
+                  className="p-1 text-amber-800 hover:text-amber-950 rounded"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {activeTab === 'home' && (
           <HomePage
             properties={properties}
             user={user}
+            onboardingPreferences={onboardingPreferences}
+            savedPropertyIds={savedPropertyIds}
+            onToggleSave={(id) => void toggleSavedProperty(id)}
+            onOpenOnboarding={() => setOnboardingModalOpen(true)}
             onNavigate={setActiveTab}
             onOpenSearchForLocality={handleOpenSearchForLocality}
             onOpenSearchWithFilters={handleOpenSearchWithFilters}
@@ -201,10 +390,14 @@ export default function App() {
             onSelectProperty={handleOpenPropertyModal}
             compareIds={compareIds}
             onToggleCompare={handleToggleCompare}
+            savedPropertyIds={savedPropertyIds}
+            onToggleSave={(id) => void toggleSavedProperty(id)}
             initialLocality={searchLocalityPreset}
             onClearLocalityPreset={() => setSearchLocalityPreset(undefined)}
             initialCategory={searchCategoryPreset}
             onClearCategoryPreset={() => setSearchCategoryPreset(undefined)}
+            preferences={preferences}
+            onOpenCompare={() => setActiveTab('compare')}
           />
         )}
 
@@ -212,13 +405,35 @@ export default function App() {
           <RecommendationPage
             properties={properties}
             preferences={preferences}
+            isAuthenticated={Boolean(user)}
             onUpdatePreferences={(newPrefs) => {
               setPreferences(newPrefs);
-              saveStoredPreferences(newPrefs);
+              if (!user) {
+                saveStoredPreferences(newPrefs);
+              }
             }}
+            onSavePreferences={user ? saveRecommendationPreferences : undefined}
             onSelectProperty={handleOpenPropertyModal}
             compareIds={compareIds}
             onToggleCompare={handleToggleCompare}
+            savedPropertyIds={savedPropertyIds}
+            onToggleSave={(id) => void toggleSavedProperty(id)}
+          />
+        )}
+
+        {activeTab === 'tours' && (
+          <VirtualToursPage
+            properties={properties}
+            onSelectProperty={handleOpenPropertyModal}
+            onOpenIntelligence={handleOpenIntelligence}
+          />
+        )}
+
+        {activeTab === 'intelligence' && (
+          <PropertyIntelligencePage
+            properties={properties}
+            selectedProperty={intelligenceTargetProperty}
+            onSelectProperty={handleOpenPropertyModal}
           />
         )}
 
@@ -291,8 +506,13 @@ export default function App() {
               onOpenSearchWithFilters={handleOpenSearchWithFilters}
               onPreferencesSynced={(nextPrefs) => {
                 setPreferences(nextPrefs);
-                saveStoredPreferences(nextPrefs);
+                if (user) {
+                  void saveRecommendationPreferences(nextPrefs);
+                } else {
+                  saveStoredPreferences(nextPrefs);
+                }
               }}
+              onOpenOnboarding={() => setOnboardingModalOpen(true)}
             />
           </ProtectedView>
         )}
@@ -314,6 +534,14 @@ export default function App() {
         onToggleCompare={modalProperty ? () => handleToggleCompare(modalProperty.id) : undefined}
         suitabilityData={modalSuitability}
         onOpenMap={handleOpenOnMap}
+        onOpenIntelligence={handleOpenIntelligence}
+      />
+
+      {/* Seeker Onboarding Wizard Modal */}
+      <SeekerOnboardingModal
+        isOpen={onboardingModalOpen}
+        onClose={() => setOnboardingModalOpen(false)}
+        onApplied={handleOnboardingApplied}
       />
 
       {/* Global Academic Project Footer */}

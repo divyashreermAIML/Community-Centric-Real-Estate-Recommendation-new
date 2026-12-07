@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BENGALURU_LOCALITIES } from '../data/initialProperties';
-import type { UserPersona } from '../types/auth';
+import type { ProviderAccountType, UserPersona } from '../types/auth';
 
 interface AuthPageProps {
   onNavigate: (tab: string) => void;
@@ -43,6 +43,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onNavigate }) => {
   const [regPassword, setRegPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [role, setRole] = useState<'user' | 'owner' | 'admin'>('user');
+  const [providerAccountType, setProviderAccountType] =
+    useState<ProviderAccountType>('Individual Owner');
   const [persona, setPersona] = useState<UserPersona>('Student');
   const [preferredLocality, setPreferredLocality] = useState('Koramangala');
   const [phone, setPhone] = useState('');
@@ -90,6 +92,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onNavigate }) => {
       email: regEmail.trim(),
       password: regPassword,
       role,
+      providerAccountType: role === 'owner' ? providerAccountType : undefined,
       persona,
       preferredLocality,
       phone: phone.trim() || undefined,
@@ -292,6 +295,37 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onNavigate }) => {
                     ))}
                   </div>
                 </div>
+
+                {role === 'owner' && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <label className="font-semibold text-slate-700 block">
+                      Provider Account Type *
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          'Individual Owner',
+                          'Real-Estate Agent / Broker',
+                          'Builder / Developer',
+                          'PG & Co-Living Operator',
+                        ] as const
+                      ).map((ptype) => (
+                        <button
+                          key={ptype}
+                          type="button"
+                          onClick={() => setProviderAccountType(ptype)}
+                          className={`p-2 rounded-lg border text-left font-medium transition-colors ${
+                            providerAccountType === ptype
+                              ? 'bg-[#144234] text-white border-[#144234]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          {ptype}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {role === 'admin' && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">

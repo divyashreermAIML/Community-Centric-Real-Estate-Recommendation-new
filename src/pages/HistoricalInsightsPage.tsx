@@ -14,19 +14,25 @@ import {
 import {
   Archive,
   AlertTriangle,
+  AlertCircle,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Database,
   Filter,
   Home,
   IndianRupee,
+  Info,
   MapPin,
   RotateCcw,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   fetchHistoricalInsightsFromApi,
+  type HistoricalDatasetMeta,
   type HistoricalRentalRecord,
+  type HistoricalInsightsResponse,
 } from '../utils/storage';
 import {
   buildHistoricalLocalityBreakdown,
@@ -51,6 +57,22 @@ ChartJS.register(
 const DEFAULT_NOTICE =
   'Historical dataset: April–July 2022. These records are for academic analysis and do not represent current property availability or current market prices.';
 
+const DEFAULT_DATASET_META: HistoricalDatasetMeta = {
+  datasetTitle: 'House Rent Prediction Dataset (Bengaluru Subset)',
+  sourceCsvIdentifier: 'House_Rent_Dataset_347368b0.csv',
+  datasetPeriod: 'April–July 2022',
+  cleaningPipeline: '4,746 India records → 886 Bengaluru records → 879 cleaned records',
+  unavailableFields: [
+    'community livability scores',
+    'GPS coordinates',
+    'amenities',
+    'security deposits',
+    'property photos',
+  ],
+  attributionGapNote:
+    'Original author, publication date, licence, and external download URL are not available in this repository.',
+};
+
 function formatDateDisplay(isoDate: string): string {
   if (!isoDate) return 'Unknown';
   const parsed = new Date(`${isoDate}T00:00:00`);
@@ -71,15 +93,34 @@ const RENT_BUCKETS = [
   { label: '₹75k+', min: 75000, max: Number.POSITIVE_INFINITY },
 ] as const;
 
-export const HistoricalInsightsPage: React.FC = () => {
-  const [records, setRecords] = useState<HistoricalRentalRecord[]>([]);
-  const [dataSource, setDataSource] = useState<'supabase-postgres' | 'local-csv-fallback' | ''>('');
-  const [noticeText, setNoticeText] = useState<string>(DEFAULT_NOTICE);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+export interface HistoricalInsightsPageProps {
+  initialData?: HistoricalInsightsResponse | null;
+  initialError?: string | null;
+  initialLocality?: string;
+}
+
+export const HistoricalInsightsPage: React.FC<HistoricalInsightsPageProps> = ({
+  initialData = null,
+  initialError = null,
+  initialLocality = 'All Localities',
+}) => {
+  const [records, setRecords] = useState<HistoricalRentalRecord[]>(
+    () => initialData?.records || []
+  );
+  const [dataSource, setDataSource] = useState<'supabase-postgres' | 'local-csv-fallback' | ''>(
+    () => initialData?.source || ''
+  );
+  const [noticeText, setNoticeText] = useState<string>(
+    () => initialData?.notice || DEFAULT_NOTICE
+  );
+  const [datasetMeta, setDatasetMeta] = useState<HistoricalDatasetMeta>(
+    () => initialData?.datasetMeta || DEFAULT_DATASET_META
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(!initialData && !initialError);
+  const [loadError, setLoadError] = useState<string | null>(initialError);
 
   // Filters
-  const [selectedLocality, setSelectedLocality] = useState<string>('All Localities');
+  const [selectedLocality, setSelectedLocality] = useState<string>(initialLocality);
   const [selectedBhk, setSelectedBhk] = useState<string>('All');
   const [selectedFurnishing, setSelectedFurnishing] = useState<string>('All');
   const [minRentInput, setMinRentInput] = useState<string>('');
@@ -96,6 +137,21 @@ export const HistoricalInsightsPage: React.FC = () => {
   const chartInstances = useRef<Record<string, ChartJS | null>>({});
 
   useEffect(() => {
+    if (initialData) {
+      setRecords(initialData.records || []);
+      setDataSource(initialData.source);
+      if (initialData.notice) setNoticeText(initialData.notice);
+      if (initialData.datasetMeta) setDatasetMeta(initialData.datasetMeta);
+      setLoadError(null);
+      setIsLoading(false);
+      return;
+    }
+    if (initialError) {
+      setLoadError(initialError);
+      setIsLoading(false);
+      return;
+    }
+
     let active = true;
     setIsLoading(true);
     setLoadError(null);
@@ -106,6 +162,7 @@ export const HistoricalInsightsPage: React.FC = () => {
         setRecords(res.records || []);
         setDataSource(res.source);
         if (res.notice) setNoticeText(res.notice);
+        if (res.datasetMeta) setDatasetMeta(res.datasetMeta);
       })
       .catch((err: any) => {
         if (!active) return;
@@ -118,7 +175,7 @@ export const HistoricalInsightsPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialData, initialError]);
 
   // Derive distinct locality filter options strictly from loaded DB records (case-insensitive)
   const localityOptions = useMemo(() => buildHistoricalLocalityOptions(records), [records]);
@@ -194,6 +251,10 @@ export const HistoricalInsightsPage: React.FC = () => {
   );
 
   const topLocalities = useMemo(() => localityBreakdown.slice(0, 12), [localityBreakdown]);
+  const lowSampleLocalityCount = useMemo(
+    () => localityBreakdown.filter((loc) => loc.count < 5).length,
+    [localityBreakdown]
+  );
 
   // Furnishing Distribution
   const furnishingBreakdown = useMemo(() => {
@@ -442,40 +503,118 @@ export const HistoricalInsightsPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pb-16">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-2 border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <Archive className="w-6 h-6 text-[#144234]" />
-            <span>Historical Bengaluru Rental Insights</span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Exploratory analysis of imported Bengaluru archival rental records (<span className="font-mono">HIST-BLR-*</span>), isolated from active recommendations, search, comparison, and map listings
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pt-2 border-b border-slate-200 pb-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+              <Archive className="w-6 h-6 text-[#144234]" />
+              <span>Historical Bengaluru Rental Insights ({datasetMeta.datasetPeriod})</span>
+            </h1>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-950 border border-amber-300">
+              Archival 2022 Data — Not Live Market
+            </span>
+          </div>
+          <p className="text-xs text-slate-600">
+            Exploratory academic analysis of imported Bengaluru archival rental records from{' '}
+            <strong>{datasetMeta.datasetPeriod}</strong> (<span className="font-mono">HIST-BLR-*</span>),
+            isolated from active recommendations, search, comparison, and map listings.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 px-3 py-1.5 rounded-lg shrink-0">
-          <Database className="w-3.5 h-3.5 text-[#144234]" />
-          <span>
-            Source:{' '}
-            <strong className="text-slate-900">
-              {dataSource === 'supabase-postgres'
-                ? 'Supabase PostgreSQL'
-                : dataSource === 'local-csv-fallback'
-                  ? 'Local Cleaned CSV'
-                  : 'Loading...'}
-            </strong>
-          </span>
+        <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-600 space-y-1 shrink-0 max-w-md">
+          <div className="flex items-start gap-2">
+            <Info className="w-3.5 h-3.5 text-[#144234] shrink-0 mt-0.5" />
+            <div>
+              <span className="text-slate-500">Dataset Source: </span>
+              <strong className="text-slate-900">{datasetMeta.datasetTitle}</strong>
+              <div className="text-[11px] text-slate-500 font-mono">
+                {datasetMeta.sourceCsvIdentifier} · {datasetMeta.cleaningPipeline}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+            <Database className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>
+              <span className="text-slate-500">Storage Location: </span>
+              <strong className="text-slate-900">
+                {dataSource === 'supabase-postgres'
+                  ? 'Supabase PostgreSQL'
+                  : dataSource === 'local-csv-fallback'
+                    ? 'Local Cleaned CSV'
+                    : 'Loading...'}
+              </strong>
+            </span>
+          </div>
+          <p className="text-[10px] text-slate-500 leading-snug pt-0.5">
+            Attribution note: {datasetMeta.attributionGapNote}
+          </p>
         </div>
       </div>
 
-      {/* Mandatory Academic / Historical Disclaimer Banner */}
-      <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-amber-950">
+      {/* Mandatory Academic / Historical Disclaimer Banner (Amber) */}
+      <div
+        role="note"
+        aria-label="Archival dataset academic disclaimer"
+        className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-amber-950"
+      >
         <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <p className="text-xs sm:text-sm font-semibold">{noticeText}</p>
           <p className="text-[11px] text-amber-800">
-            Community livability scores, GPS coordinates, amenities, security deposits, and property photos were unavailable in the source CSV and are intentionally omitted (never fabricated).
+            {datasetMeta.datasetPeriod} archival records do not reflect current market prices, live vacancy, or independently verified property details.
           </p>
+        </div>
+      </div>
+
+      {/* Transparency Guidance: What You Can & Cannot Conclude + Unavailable CSV Fields */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-800">
+            What You Can and Cannot Conclude ({datasetMeta.datasetPeriod})
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-1.5">
+              <div className="font-bold text-[#144234] flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>What You Can Conclude</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-700 leading-relaxed">
+                <li>Observed Bengaluru asking rents, sizes, BHK mix, and furnishing share during {datasetMeta.datasetPeriod}.</li>
+                <li>Historical median/average price shifts across BHK tiers and higher-volume localities.</li>
+                <li>The 879-record academic baseline used to train and evaluate the 2022 Random Forest reference model.</li>
+              </ul>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-1.5">
+              <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>What You Cannot Conclude</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-[11px] text-amber-950/90 leading-relaxed">
+                <li>Current market rents, active rental inventory, or unit availability today.</li>
+                <li>Independent verification of landlords, amenities, deposits, or neighborhood livability.</li>
+                <li>Representative locality averages where sample size is tiny (fewer than 5 records).</li>
+                <li>Active phone/enquiry reachability from CSV &quot;Contact Owner&quot; / &quot;Contact Agent&quot; labels.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-800">
+            Unavailable CSV Fields — Not Fabricated
+          </div>
+          <p className="text-[11px] text-slate-600 leading-relaxed">
+            The following attributes were absent in <span className="font-mono">{datasetMeta.sourceCsvIdentifier}</span> and are intentionally omitted rather than invented or estimated:
+          </p>
+          <ul className="space-y-1 text-[11px] text-slate-700">
+            {datasetMeta.unavailableFields.map((field) => (
+              <li key={field} className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-600 shrink-0" />
+                <span className="capitalize">{field}</span>
+                <span className="text-slate-400 ml-auto font-mono text-[10px]">Unavailable</span>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
 
@@ -587,33 +726,67 @@ export const HistoricalInsightsPage: React.FC = () => {
           Loading historical Bengaluru rental records from database...
         </div>
       ) : loadError ? (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-sm text-rose-800">
-          {loadError}
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-sm text-rose-900 flex items-start gap-3"
+        >
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold">API Load Error — Unable to Fetch Historical Dataset</div>
+            <p className="text-xs text-rose-800">{loadError}</p>
+          </div>
         </div>
       ) : (
         <>
-          {/* KPI Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
-              <div className="text-[11px] text-slate-400 uppercase font-semibold">
-                Historical Records
+          {/* Low-Sample Warning when filtered locality or slice has < 5 records */}
+          {selectedLocality !== 'All Localities' && filteredRecords.length > 0 && filteredRecords.length < 5 && (
+            <div
+              role="note"
+              className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Low-Sample Locality Warning ({selectedLocality}): </span>
+                This locality has only <strong>{filteredRecords.length}</strong>{' '}
+                {filteredRecords.length === 1 ? 'record' : 'records'} in the filtered{' '}
+                {datasetMeta.datasetPeriod} dataset (fewer than 5). All records are preserved below, but small sample counts are not statistically representative of the locality.
               </div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
-                {metrics.count}
-              </div>
-              <div className="text-[10px] text-slate-500">of {records.length} imported</div>
             </div>
+          )}
 
-            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
-              <div className="text-[11px] text-[#144234] uppercase font-semibold flex items-center gap-1">
-                <IndianRupee className="w-3.5 h-3.5" />
-                <span>Median Rent</span>
-              </div>
-              <div className="text-xl font-extrabold font-mono tabular-nums text-[#144234]">
-                ₹{metrics.medianRent.toLocaleString('en-IN')}
-              </div>
-              <div className="text-[10px] text-slate-500">2022 historical snapshot</div>
+          {/* KPI Strip */}
+          <section aria-label={`Historical KPI Summary (${datasetMeta.datasetPeriod})`} className="space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <h2 className="font-bold uppercase tracking-wider text-slate-600">
+                Historical KPI Summary ({datasetMeta.datasetPeriod})
+              </h2>
+              <span className="text-[11px] font-mono text-slate-500">
+                Archival snapshot metrics · Not current prices
+              </span>
             </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+                <div className="text-[11px] text-slate-400 uppercase font-semibold">
+                  Historical Records
+                </div>
+                <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
+                  {metrics.count}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  of {records.length} ({datasetMeta.datasetPeriod})
+                </div>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
+                <div className="text-[11px] text-[#144234] uppercase font-semibold flex items-center gap-1">
+                  <IndianRupee className="w-3.5 h-3.5" />
+                  <span>Median Rent</span>
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-[#144234]">
+                  ₹{metrics.medianRent.toLocaleString('en-IN')}
+                </div>
+                <div className="text-[10px] text-slate-500">{datasetMeta.datasetPeriod} snapshot</div>
+              </div>
 
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-1">
               <div className="text-[11px] text-slate-400 uppercase font-semibold">
@@ -654,7 +827,8 @@ export const HistoricalInsightsPage: React.FC = () => {
                   : `of ${localityOptions.length} distinct localities`}
               </div>
             </div>
-          </div>
+            </div>
+          </section>
 
           {filteredRecords.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
@@ -677,7 +851,7 @@ export const HistoricalInsightsPage: React.FC = () => {
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col">
                   <div className="mb-3">
                     <h3 className="text-sm font-bold text-slate-900">
-                      Rent by BHK (2022 Historical Snapshot)
+                      Rent by BHK ({datasetMeta.datasetPeriod} Historical Snapshot)
                     </h3>
                     <p className="text-xs text-slate-500">
                       Median and average monthly rent in INR grouped by BHK configuration
@@ -691,7 +865,9 @@ export const HistoricalInsightsPage: React.FC = () => {
                 {/* Rent Distribution Histogram */}
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col">
                   <div className="mb-3">
-                    <h3 className="text-sm font-bold text-slate-900">Rent Distribution Chart</h3>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Rent Distribution Chart ({datasetMeta.datasetPeriod})
+                    </h3>
                     <p className="text-xs text-slate-500">
                       Frequency of historical listings across monthly rent brackets
                     </p>
@@ -705,10 +881,10 @@ export const HistoricalInsightsPage: React.FC = () => {
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col">
                   <div className="mb-3">
                     <h3 className="text-sm font-bold text-slate-900">
-                      Rent by Locality (Top {topLocalities.length} by Listing Volume)
+                      Rent by Locality (Top {topLocalities.length} by Volume · {datasetMeta.datasetPeriod})
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Median and average historical rent for high-count Bengaluru localities
+                      Median and average historical rent for top Bengaluru localities in the filtered view
                     </p>
                   </div>
                   <div className="flex-1 min-h-[320px] relative">
@@ -719,7 +895,9 @@ export const HistoricalInsightsPage: React.FC = () => {
                 {/* Furnishing Distribution */}
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col">
                   <div className="mb-3">
-                    <h3 className="text-sm font-bold text-slate-900">Furnishing Distribution</h3>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Furnishing Distribution ({datasetMeta.datasetPeriod})
+                    </h3>
                     <p className="text-xs text-slate-500">
                       Share of Semi-Furnished, Unfurnished, and Furnished historical listings
                     </p>
@@ -794,10 +972,16 @@ export const HistoricalInsightsPage: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <MapPin className="w-4 h-4 text-[#144234]" />
-                      <span>Top Localities Summary</span>
+                      <span>Top Localities Summary ({datasetMeta.datasetPeriod})</span>
                     </h3>
                     <span className="text-[11px] text-slate-500">Click locality to filter</span>
                   </div>
+                  {lowSampleLocalityCount > 0 && (
+                    <p className="text-[11px] text-amber-900 bg-amber-50/80 border border-amber-200 rounded-lg px-3 py-1.5">
+                      Low-sample notice: <strong>{lowSampleLocalityCount}</strong> of{' '}
+                      {localityBreakdown.length} localities in this view have fewer than 5 records. Records are retained transparently, but small samples are not statistically representative.
+                    </p>
+                  )}
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
@@ -820,6 +1004,11 @@ export const HistoricalInsightsPage: React.FC = () => {
                               >
                                 {loc.locality}
                               </button>
+                              {loc.count < 5 && (
+                                <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-900">
+                                  Low sample (&lt; 5)
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3 font-mono text-slate-700">{loc.count}</td>
                             <td className="py-2 px-3 font-mono font-bold text-[#144234]">
@@ -841,41 +1030,46 @@ export const HistoricalInsightsPage: React.FC = () => {
 
               {/* Paginated Raw Historical Records Explorer */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Historical Dataset Records Explorer
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Showing {(currentPage - 1) * PAGE_SIZE + 1}–
-                      {Math.min(currentPage * PAGE_SIZE, filteredRecords.length)} of{' '}
-                      {filteredRecords.length} historical archival records (not available for live enquiry)
-                    </p>
-                  </div>
+                <div className="p-4 border-b border-slate-100 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Dataset Records Explorer ({datasetMeta.datasetPeriod})
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Showing {(currentPage - 1) * PAGE_SIZE + 1}–
+                        {Math.min(currentPage * PAGE_SIZE, filteredRecords.length)} of{' '}
+                        {filteredRecords.length} historical archival records (not available for live enquiry)
+                      </p>
+                    </div>
 
-                  <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      disabled={currentPage <= 1}
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                      aria-label="Previous page"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <span className="font-mono text-slate-700">
-                      Page {currentPage} / {totalPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={currentPage >= totalPages}
-                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                      aria-label="Next page"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        disabled={currentPage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        aria-label="Previous page"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <span className="font-mono text-slate-700">
+                        Page {currentPage} / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={currentPage >= totalPages}
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        aria-label="Next page"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
+                  <p className="text-[11px] text-amber-900 bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-1.5">
+                    <strong>Historical Point of Contact: Contact Owner / Contact Agent</strong> — Historical 2022 dataset category only. This is not an active contact channel or verified property contact. These values are not active contact channels or live enquiry links.
+                  </p>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -890,7 +1084,7 @@ export const HistoricalInsightsPage: React.FC = () => {
                         <th className="py-2.5 px-3">Area & Type</th>
                         <th className="py-2.5 px-3">Floor</th>
                         <th className="py-2.5 px-3">Furnishing</th>
-                        <th className="py-2.5 px-3">Tenant / Contact</th>
+                        <th className="py-2.5 px-3">2022 CSV Tenant &amp; Contact Type (Inactive)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">

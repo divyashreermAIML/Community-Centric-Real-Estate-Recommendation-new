@@ -85,6 +85,33 @@ export interface HistoricalDatasetMetadata {
   imageAvailable: false;
 }
 
+export type TransactionType = 'Rent' | 'Buy';
+
+export type MarketplaceCategory =
+  | 'Residential Apartments'
+  | 'Independent Houses & Villas'
+  | 'PG & Co-Living'
+  | 'Commercial Office Spaces'
+  | 'Shops & Retail Spaces'
+  | 'Plots & Land'
+  | 'Industrial Properties';
+
+export interface VirtualTourScene {
+  id: string;
+  title: string;
+  caption?: string;
+  imageUrl: string;
+  isPanorama?: boolean;
+  defaultYaw?: number;
+}
+
+export interface VirtualTourSpec {
+  hasPanorama: boolean;
+  isSampleMedia: boolean;
+  label: string;
+  scenes: VirtualTourScene[];
+}
+
 export interface PropertySpecs {
   areaSqFt: number;
   occupancyOrType: string;
@@ -92,6 +119,14 @@ export interface PropertySpecs {
   residentialBhk?: string | null;
   pgRoomSharing?: string | null;
   historicalDataset?: HistoricalDatasetMetadata;
+  transactionType?: TransactionType;
+  marketplaceCategory?: MarketplaceCategory;
+  salePriceInr?: number | null;
+  pricePerSqFt?: number | null;
+  plotDimensions?: string | null;
+  galleryImages?: string[];
+  virtualTour?: VirtualTourSpec;
+  providerType?: string;
 }
 
 export interface Property {
@@ -101,7 +136,7 @@ export interface Property {
   category: PropertyCategory;
   location: string; // e.g. "Koramangala 4th Block"
   locality: string; // e.g. "Koramangala"
-  rent: number; // monthly in INR
+  rent: number; // monthly in INR (or estimated benchmark monthly equivalent for Buy)
   deposit: number;
   distance: number; // distance in km to nearest academic/business core
   nearestHub: string; // e.g. "Christ University & Sony World"
@@ -136,6 +171,8 @@ export type PreferredFurnishingOption =
 export interface RecommendationPreferences {
   userType: 'Student' | 'Working Professional' | 'Family' | 'Startup / Business';
   preferredCategory: PropertyCategory | 'All';
+  preferredTransactionType?: TransactionType | 'All';
+  preferredMarketplaceCategory?: MarketplaceCategory | 'All';
   targetLocality: string;
   minBudget: number;
   maxBudget: number;
@@ -145,6 +182,10 @@ export interface RecommendationPreferences {
   minCommunityScore: number;
   preferredBhk?: PreferredBhkOption;
   preferredFurnishing?: PreferredFurnishingOption;
+  strictLocality?: boolean;
+  strictCategory?: boolean;
+  strictBudget?: boolean;
+  updatedAt?: string;
   // Dynamic factor weights (normalized automatically)
   weights: {
     budget: number; // default 30
@@ -182,12 +223,22 @@ export interface HybridMlValuation {
   modelMaeInr: number;
 }
 
+export interface ExplainableSummary {
+  narrative: string;
+  confidenceLevel: 'High' | 'Moderate' | 'Partial Data';
+  confidenceReason: string;
+  dataFreshnessLabel: string;
+  methodologyNote: string;
+  tradeOffs: string[];
+}
+
 export interface RecommendationResult {
   property: Property;
   suitabilityScore: number; // 0-100 (Hybrid MCDA + ML when ML valuation is attached)
   mcdaBaseScore?: number; // Pure deterministic MCDA 0-100 score before bounded ML adjustment
   mlValuation?: HybridMlValuation;
   currentMarketComparison?: PropertyCurrentMarketBenchmark | null;
+  explainableSummary?: ExplainableSummary;
   rank: number;
   matchType: 'exact' | 'over_budget_alternative' | 'partial_alternative';
   budgetStatus: 'within_budget' | 'below_min_budget' | 'over_budget' | 'unknown';
@@ -198,6 +249,9 @@ export interface RecommendationResult {
   bhkMatch: boolean;
   furnishingMatch: boolean;
   communityThresholdMet: boolean;
+  localityMatch?: boolean;
+  categoryMatch?: boolean;
+  relaxedConstraints?: string[];
   communityDataStatus: 'sample' | 'verified' | 'pending' | 'unknown';
   communityStatusLabel: string;
   unknownFactors: string[];

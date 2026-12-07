@@ -23,7 +23,10 @@ import {
 } from '../../utils/recommendationEngine.ts';
 import { RecommendationPage } from '../../pages/RecommendationPage.tsx';
 import { PropertyModal } from '../../components/common/PropertyModal.tsx';
-import { PropertyMlPredictionPanel } from '../../components/common/AiRentalPricePredictionCard.tsx';
+import {
+  InteractiveAiRentPredictor,
+  PropertyMlPredictionPanel,
+} from '../../components/common/AiRentalPricePredictionCard.tsx';
 import { AuthProvider } from '../../context/AuthContext.tsx';
 import type { RecommendationPreferences } from '../../types/property.ts';
 
@@ -259,5 +262,51 @@ test('ML Rental Price Prediction, API Endpoints, Hybrid MCDA & UI Suite', async 
     );
     assert.ok(modalHtml.includes('AI Rental Price Prediction'));
     assert.ok(modalHtml.includes(sampleProp.name));
+  });
+
+  await t.test('PropertyMlPredictionPanel and InteractiveAiRentPredictor adapt labels truthfully between stale and current snapshots', () => {
+    const indiranagarProp = INITIAL_PROPERTIES.find((p) => p.id === 'PROP-BLR-006')!;
+    const pred = predictRentForProperty(indiranagarProp);
+    assert.ok(pred.currentMarketBenchmark?.matched);
+
+    // 1. Stale snapshot (real default state when snapshot is >14 days old or freshness.status !== 'current')
+    const staleInteractiveHtml = renderToStaticMarkup(
+      React.createElement(InteractiveAiRentPredictor, {
+        modelInfo: getMlModelSummary(),
+        defaultLocality: 'Indiranagar',
+        initialResult: pred,
+        marketFreshness: { status: 'stale_snapshot' },
+      })
+    );
+    assert.ok(staleInteractiveHtml.includes('Latest Available Market Snapshot'));
+    assert.ok(staleInteractiveHtml.includes('Snapshot Median'));
+    assert.ok(staleInteractiveHtml.includes(pred.currentMarketBenchmark!.asOfDate));
+    assert.ok(staleInteractiveHtml.includes('Stale Snapshot Notice:'));
+    assert.ok(!staleInteractiveHtml.includes('Current RentWise Benchmark'));
+    assert.ok(!staleInteractiveHtml.includes('Current Median'));
+    assert.ok(!/verified/i.test(staleInteractiveHtml));
+
+    // 2. Current snapshot (freshness.status === 'current')
+    const currentResult = {
+      ...pred,
+      currentMarketBenchmark: {
+        ...pred.currentMarketBenchmark!,
+        isStaleSnapshot: false,
+        staleNotice: null,
+        daysSinceSnapshot: 1,
+      },
+    };
+    const currentInteractiveHtml = renderToStaticMarkup(
+      React.createElement(InteractiveAiRentPredictor, {
+        modelInfo: getMlModelSummary(),
+        defaultLocality: 'Indiranagar',
+        initialResult: currentResult,
+        marketFreshness: { status: 'current' },
+      })
+    );
+    assert.ok(currentInteractiveHtml.includes('Current RentWise Benchmark'));
+    assert.ok(currentInteractiveHtml.includes('Current Median'));
+    assert.ok(!currentInteractiveHtml.includes('Latest Available Market Snapshot'));
+    assert.ok(!currentInteractiveHtml.includes('Stale Snapshot Notice:'));
   });
 });

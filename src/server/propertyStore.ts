@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { INITIAL_PROPERTIES } from '../data/initialProperties.ts';
 import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../data/illustrativeDemoProperties.ts';
+import { COMPARATIVE_SAMPLE_PROPERTIES } from '../data/comparativeSampleProperties.ts';
+import { MARKETPLACE_EXPANSION_SAMPLE_PROPERTIES } from '../data/marketplaceDemoProperties.ts';
 import type { UserProfile } from '../types/auth.ts';
 import type {
   ApprovalStatus,
@@ -27,21 +29,34 @@ import {
   normalizeAmenitiesList,
   normalizePropertyCategory,
 } from '../utils/amenities.ts';
+import { sanitizeSafeImageUrl } from '../utils/imageUtils.ts';
 import {
   checkSupabaseReady,
   getSupabaseAdmin,
   resetSupabaseSchemaCache,
 } from './supabaseClient.ts';
 import { resolveWritableDataDir } from './dataDir.ts';
+import { readLegacyUsersFile } from './authStore.ts';
+import {
+  classifyAuditLogEvent,
+  sortAuditLogsNewestFirst,
+  type AuditEventType,
+} from '../utils/auditTrail.ts';
 
 export interface VerificationLogEntry {
   id: string;
   propertyId: string;
   actorUserId: string | null;
+  actorName: string | null;
+  actorRole: string | null;
+  actorEmail?: string | null;
+  eventType?: AuditEventType;
   previousStatus: string | null;
   newStatus: string;
   previousApproval: string | null;
   newApproval: string;
+  previousPublished: boolean | null;
+  newPublished: boolean | null;
   notes: string;
   createdAt: string;
 }
@@ -107,20 +122,11 @@ export function normalizeServerImageUrl(
   rawUrl?: string | null,
   category: PropertyCategory = 'Residential'
 ): string {
-  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) {
+  const safeUrl = sanitizeSafeImageUrl(rawUrl);
+  if (!safeUrl) {
     return CATEGORY_FALLBACKS[category] || '/images/fallback_property.svg';
   }
-  const trimmed = rawUrl.trim();
-  if (trimmed.startsWith('/src/assets/images/')) {
-    return trimmed.replace('/src/assets/images/', '/images/');
-  }
-  if (trimmed.startsWith('src/assets/images/')) {
-    return trimmed.replace('src/assets/images/', '/images/');
-  }
-  if (trimmed.startsWith('./src/assets/images/')) {
-    return trimmed.replace('./src/assets/images/', '/images/');
-  }
-  return trimmed;
+  return safeUrl;
 }
 
 export function prepareInitialSampleProperty(sample: Property): Property {
@@ -158,8 +164,111 @@ export function buildExtendedDemoProperties(): Property[] {
   return ILLUSTRATIVE_DEMO_PROPERTIES.map(prepareInitialSampleProperty);
 }
 
+export function buildComparativeSampleProperties(): Property[] {
+  return COMPARATIVE_SAMPLE_PROPERTIES.map(prepareInitialSampleProperty);
+}
+
+export function buildMarketplaceSampleProperties(): Property[] {
+  return MARKETPLACE_EXPANSION_SAMPLE_PROPERTIES.map(prepareInitialSampleProperty);
+}
+
 export function buildCatalogSeedProperties(): Property[] {
-  return [...buildSeedSampleProperties(), ...buildExtendedDemoProperties()];
+  return [
+    ...buildSeedSampleProperties(),
+    ...buildExtendedDemoProperties(),
+    ...buildComparativeSampleProperties(),
+    ...buildMarketplaceSampleProperties(),
+  ];
+}
+
+function sanitizePropertySpecsPayload(
+  rawSpecsInput: unknown,
+  fallbackHistorical?: Property['specs']['historicalDataset']
+): Property['specs'] {
+  const rawSpecs = (
+    rawSpecsInput && typeof rawSpecsInput === 'object' ? rawSpecsInput : {}
+  ) as Record<string, unknown>;
+  const rawHistorical =
+    rawSpecs.historicalDataset && typeof rawSpecs.historicalDataset === 'object'
+      ? (rawSpecs.historicalDataset as Property['specs']['historicalDataset'])
+      : fallbackHistorical;
+  const rawVirtualTour =
+    rawSpecs.virtualTour && typeof rawSpecs.virtualTour === 'object'
+      ? (rawSpecs.virtualTour as Property['specs']['virtualTour'])
+      : undefined;
+  const sanitizedTourScenes =
+    rawVirtualTour && Array.isArray(rawVirtualTour.scenes)
+      ? rawVirtualTour.scenes
+          .map((scene, idx) => {
+            if (!scene || typeof scene !== 'object') return null;
+            const safeSceneImg = sanitizeSafeImageUrl(scene.imageUrl);
+            if (!safeSceneImg) return null;
+            return {
+              id: String(scene.id || `scene-${idx + 1}`).slice(0, 64),
+              title: String(scene.title || `View ${idx + 1}`).slice(0, 120),
+              ...(typeof scene.caption === 'string' && scene.caption.trim()
+                ? { caption: scene.caption.trim().slice(0, 200) }
+                : {}),
+              imageUrl: safeSceneImg,
+              isPanorama: Boolean(scene.isPanorama),
+              ...(Number.isFinite(Number(scene.defaultYaw))
+                ? { defaultYaw: Number(scene.defaultYaw) }
+                : {}),
+            };
+          })
+          .filter((s): s is NonNullable<typeof s> => Boolean(s))
+      : [];
+  const rawGallery = Array.isArray(rawSpecs.galleryImages)
+    ? rawSpecs.galleryImages
+        .map((u) => sanitizeSafeImageUrl(String(u || '').trim()))
+        .filter((u): u is string => Boolean(u))
+        .slice(0, 8)
+    : undefined;
+
+  return {
+    areaSqFt: Number(rawSpecs.areaSqFt ?? 500),
+    occupancyOrType: String(rawSpecs.occupancyOrType ?? 'Standard Listing').slice(0, 120),
+    furnishing:
+      (rawSpecs.furnishing as Property['specs']['furnishing']) || 'Semi-Furnished',
+    ...(typeof rawSpecs.residentialBhk === 'string' && rawSpecs.residentialBhk.trim()
+      ? { residentialBhk: rawSpecs.residentialBhk.trim().slice(0, 32) }
+      : {}),
+    ...(typeof rawSpecs.pgRoomSharing === 'string' && rawSpecs.pgRoomSharing.trim()
+      ? { pgRoomSharing: rawSpecs.pgRoomSharing.trim().slice(0, 48) }
+      : {}),
+    ...(rawSpecs.transactionType === 'Buy' || rawSpecs.transactionType === 'Rent'
+      ? { transactionType: rawSpecs.transactionType }
+      : {}),
+    ...(typeof rawSpecs.marketplaceCategory === 'string' && rawSpecs.marketplaceCategory.trim()
+      ? {
+          marketplaceCategory: rawSpecs.marketplaceCategory.trim().slice(0, 64) as Property['specs']['marketplaceCategory'],
+        }
+      : {}),
+    ...(Number.isFinite(Number(rawSpecs.salePriceInr)) && Number(rawSpecs.salePriceInr) > 0
+      ? { salePriceInr: Math.round(Number(rawSpecs.salePriceInr)) }
+      : {}),
+    ...(Number.isFinite(Number(rawSpecs.pricePerSqFt)) && Number(rawSpecs.pricePerSqFt) > 0
+      ? { pricePerSqFt: Math.round(Number(rawSpecs.pricePerSqFt)) }
+      : {}),
+    ...(typeof rawSpecs.plotDimensions === 'string' && rawSpecs.plotDimensions.trim()
+      ? { plotDimensions: rawSpecs.plotDimensions.trim().slice(0, 80) }
+      : {}),
+    ...(rawGallery && rawGallery.length > 0 ? { galleryImages: rawGallery } : {}),
+    ...(sanitizedTourScenes.length > 0 && rawVirtualTour
+      ? {
+          virtualTour: {
+            hasPanorama: Boolean(rawVirtualTour.hasPanorama || sanitizedTourScenes.some((s) => s.isPanorama)),
+            isSampleMedia: Boolean(rawVirtualTour.isSampleMedia),
+            label: String(rawVirtualTour.label || 'Listing Media').slice(0, 120),
+            scenes: sanitizedTourScenes,
+          },
+        }
+      : {}),
+    ...(typeof rawSpecs.providerType === 'string' && rawSpecs.providerType.trim()
+      ? { providerType: rawSpecs.providerType.trim().slice(0, 64) }
+      : {}),
+    ...(rawHistorical ? { historicalDataset: rawHistorical } : {}),
+  };
 }
 
 function sanitizeStoredPropertyRecord(prop: Property): Property {
@@ -171,13 +280,7 @@ function sanitizeStoredPropertyRecord(prop: Property): Property {
     rawSpecs.historicalDataset && typeof rawSpecs.historicalDataset === 'object'
       ? (rawSpecs.historicalDataset as Property['specs']['historicalDataset'])
       : undefined;
-  const cleanSpecs: Property['specs'] = {
-    areaSqFt: Number(rawSpecs.areaSqFt ?? 500),
-    occupancyOrType: String(rawSpecs.occupancyOrType ?? 'Standard Listing'),
-    furnishing:
-      (rawSpecs.furnishing as Property['specs']['furnishing']) || 'Semi-Furnished',
-    ...(rawHistorical ? { historicalDataset: rawHistorical } : {}),
-  };
+  const cleanSpecs = sanitizePropertySpecsPayload(rawSpecs, rawHistorical);
 
   const isSample =
     Boolean(prop.isSample) ||
@@ -237,13 +340,7 @@ function mapSupabaseRowToProperty(row: SupabasePropertyRow): Property {
       ? (rawSpecs.historicalDataset as Property['specs']['historicalDataset'])
       : undefined;
 
-  const cleanSpecs: Property['specs'] = {
-    areaSqFt: Number(rawSpecs.areaSqFt ?? 500),
-    occupancyOrType: String(rawSpecs.occupancyOrType ?? 'Standard Listing'),
-    furnishing:
-      (rawSpecs.furnishing as Property['specs']['furnishing']) || 'Semi-Furnished',
-    ...(rawHistorical ? { historicalDataset: rawHistorical } : {}),
-  };
+  const cleanSpecs = sanitizePropertySpecsPayload(rawSpecs, rawHistorical);
 
   const isSample =
     Boolean(row.is_sample) ||
@@ -321,12 +418,7 @@ export function mapPropertyToSupabaseRow(prop: Property): Record<string, unknown
         : prop.verificationStatus;
 
   const cleanSpecsPayload = {
-    areaSqFt: Number(prop.specs?.areaSqFt ?? 500),
-    occupancyOrType: String(prop.specs?.occupancyOrType ?? 'Standard Listing'),
-    furnishing: prop.specs?.furnishing || 'Semi-Furnished',
-    ...(prop.specs?.historicalDataset
-      ? { historicalDataset: prop.specs.historicalDataset }
-      : {}),
+    ...sanitizePropertySpecsPayload(prop.specs, prop.specs?.historicalDataset),
     provenance: normalizedSourceDetails,
   };
 
@@ -434,6 +526,77 @@ function writeLocalLogsFile(logs: VerificationLogEntry[]): void {
   fs.renameSync(tmp, filePath);
 }
 
+interface InsertVerificationLogParams {
+  propertyId: string;
+  actorUserId: string | null;
+  previousStatus: string | null;
+  newStatus: string;
+  previousApproval: string | null;
+  newApproval: string;
+  previousPublished: boolean | null;
+  newPublished: boolean | null;
+  notes: string;
+  createdAt: string;
+}
+
+async function insertSupabaseVerificationLog(
+  client: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  params: InsertVerificationLogParams
+): Promise<void> {
+  const basePayload = {
+    property_id: params.propertyId,
+    actor_user_id: params.actorUserId,
+    previous_status: params.previousStatus,
+    new_status: params.newStatus,
+    previous_approval: params.previousApproval,
+    new_approval: params.newApproval,
+    notes: params.notes,
+    created_at: params.createdAt,
+  };
+
+  const { error } = await client.from('verification_logs').insert({
+    ...basePayload,
+    previous_published: params.previousPublished,
+    new_published: params.newPublished,
+  });
+
+  if (error) {
+    const msg = String(error.message || '').toLowerCase();
+    // Graceful fallback if 004_verification_log_publication_fields.sql has not been executed yet
+    if (msg.includes('previous_published') || msg.includes('new_published')) {
+      const { error: fallbackErr } = await client.from('verification_logs').insert(basePayload);
+      if (fallbackErr) {
+        console.error('Supabase verification_logs fallback insert warning:', fallbackErr.message);
+      }
+    } else {
+      console.error('Supabase verification_logs insert warning:', error.message);
+    }
+  }
+}
+
+function appendLocalVerificationLog(
+  params: InsertVerificationLogParams,
+  actor?: UserProfile | null
+): void {
+  const logs = readLocalLogsFile();
+  logs.unshift({
+    id: `LOG-${crypto.randomUUID()}`,
+    propertyId: params.propertyId,
+    actorUserId: params.actorUserId,
+    actorName: actor?.fullName ?? null,
+    actorRole: actor?.role ?? null,
+    previousStatus: params.previousStatus,
+    newStatus: params.newStatus,
+    previousApproval: params.previousApproval,
+    newApproval: params.newApproval,
+    previousPublished: params.previousPublished,
+    newPublished: params.newPublished,
+    notes: params.notes,
+    createdAt: params.createdAt,
+  });
+  writeLocalLogsFile(logs);
+}
+
 function readLocalEnquiriesFile(): PropertyEnquiryRecord[] {
   const filePath = getDataFilePath('enquiries.json');
   if (!filePath) return inMemoryEnquiries;
@@ -503,11 +666,15 @@ export async function ensureExtendedDemoPropertiesSeeded(): Promise<void> {
       const client = getSupabaseAdmin();
       if (!client) return;
 
-      const demoCatalog = buildExtendedDemoProperties();
+      const demoCatalog = [
+        ...buildExtendedDemoProperties(),
+        ...buildComparativeSampleProperties(),
+        ...buildMarketplaceSampleProperties(),
+      ];
       const { data: existingDemoRows, error: fetchErr } = await client
         .from('properties')
         .select('id')
-        .like('id', 'DEMO-BLR-%');
+        .like('id', 'DEMO-%');
 
       if (fetchErr) {
         console.warn('Extended demo check warning:', fetchErr.message);
@@ -698,13 +865,13 @@ export async function createPropertyForActor(
     return { error: 'Only property owners and admins can create listings.', status: 403 };
   }
 
-  const name = input.name?.trim() || '';
-  const location = input.location?.trim() || '';
-  const locality = input.locality?.trim() || '';
-  const nearestHub = input.nearestHub?.trim() || '';
+  const name = (input.name?.trim() || '').slice(0, 160);
+  const location = (input.location?.trim() || '').slice(0, 240);
+  const locality = (input.locality?.trim() || '').slice(0, 100);
+  const nearestHub = (input.nearestHub?.trim() || '').slice(0, 140);
   const rent = Number(input.rent);
 
-  if (name.length < 3 || !location || !locality || !nearestHub || !Number.isFinite(rent) || rent <= 0) {
+  if (name.length < 3 || !location || !locality || !nearestHub || !Number.isFinite(rent) || rent <= 0 || rent > 50_000_000) {
     return {
       error: 'Valid property name, locality, address, nearest hub, and positive monthly rent are required.',
       status: 400,
@@ -885,16 +1052,21 @@ export async function createPropertyForActor(
     isSample,
     sourceDetails: rawSourceDetails,
     coordinates:
-      Array.isArray(input.coordinates) && input.coordinates.length === 2
+      Array.isArray(input.coordinates) &&
+      input.coordinates.length === 2 &&
+      Number.isFinite(Number(input.coordinates[0])) &&
+      Number.isFinite(Number(input.coordinates[1]))
         ? [Number(input.coordinates[0]), Number(input.coordinates[1])]
         : [12.9716, 77.5946],
     imageUrl: normalizeServerImageUrl(input.imageUrl, category),
-    description: input.description?.trim() || '',
-    specs: input.specs || {
-      areaSqFt: 500,
-      occupancyOrType: 'Standard Listing',
-      furnishing: 'Semi-Furnished',
-    },
+    description: (input.description?.trim() || '').slice(0, 2000),
+    specs: sanitizePropertySpecsPayload(
+      input.specs || {
+        areaSqFt: 500,
+        occupancyOrType: 'Standard Listing',
+        furnishing: 'Semi-Furnished',
+      }
+    ),
     isCustomAdded: !isSample,
     createdAt: now,
     updatedAt: now,
@@ -931,16 +1103,19 @@ export async function createPropertyForActor(
       uploaded_by: actor.id,
     });
 
-    await client.from('verification_logs').insert({
-      property_id: newId,
-      actor_user_id: actor.id,
-      previous_status: null,
-      new_status: newProperty.verificationStatus,
-      previous_approval: null,
-      new_approval: newProperty.approvalStatus,
+    await insertSupabaseVerificationLog(client, {
+      propertyId: newId,
+      actorUserId: actor.id,
+      previousStatus: null,
+      newStatus: newProperty.verificationStatus,
+      previousApproval: null,
+      newApproval: newProperty.approvalStatus || 'pending',
+      previousPublished: null,
+      newPublished: Boolean(newProperty.isPublished),
       notes: isAdmin
         ? `Listing created by Admin (${newProperty.sourceDetails?.sourceCategory || 'owner_submitted'})`
         : `Submitted (${newProperty.sourceDetails?.sourceCategory || 'owner_submitted'}) by Owner for Admin review`,
+      createdAt: now,
     });
 
     return { property: mapSupabaseRowToProperty(data as SupabasePropertyRow), status: 201 };
@@ -948,21 +1123,23 @@ export async function createPropertyForActor(
 
   const current = readLocalPropertiesFile();
   writeLocalPropertiesFile([newProperty, ...current]);
-  const logs = readLocalLogsFile();
-  logs.unshift({
-    id: `LOG-${crypto.randomUUID()}`,
-    propertyId: newId,
-    actorUserId: actor.id,
-    previousStatus: null,
-    newStatus: newProperty.verificationStatus,
-    previousApproval: null,
-    newApproval: newProperty.approvalStatus || 'pending',
-    notes: isAdmin
-      ? `Listing created by Admin (${newProperty.sourceDetails?.sourceCategory})`
-      : `Submitted (${newProperty.sourceDetails?.sourceCategory || 'owner_submitted'}) by Owner for Admin review`,
-    createdAt: now,
-  });
-  writeLocalLogsFile(logs);
+  appendLocalVerificationLog(
+    {
+      propertyId: newId,
+      actorUserId: actor.id,
+      previousStatus: null,
+      newStatus: newProperty.verificationStatus,
+      previousApproval: null,
+      newApproval: newProperty.approvalStatus || 'pending',
+      previousPublished: null,
+      newPublished: Boolean(newProperty.isPublished),
+      notes: isAdmin
+        ? `Listing created by Admin (${newProperty.sourceDetails?.sourceCategory})`
+        : `Submitted (${newProperty.sourceDetails?.sourceCategory || 'owner_submitted'}) by Owner for Admin review`,
+      createdAt: now,
+    },
+    actor
+  );
 
   return { property: newProperty, status: 201 };
 }
@@ -1019,6 +1196,20 @@ export async function updatePropertyForActor(
     }
   }
 
+  if (isHistoricalDatasetProperty(existing)) {
+    if (
+      updates.approvalStatus === 'approved' ||
+      updates.isPublished === true ||
+      updates.verificationStatus === 'Verified'
+    ) {
+      return {
+        error:
+          'Historical dataset listings are archival records and cannot be approved or published.',
+        status: 400,
+      };
+    }
+  }
+
   if (existing.isSample) {
     if (updates.verificationStatus === 'Verified') {
       return {
@@ -1055,6 +1246,19 @@ export async function updatePropertyForActor(
     if (updates.approvalStatus) nextApproval = updates.approvalStatus;
     if (typeof updates.isPublished === 'boolean') nextPublished = updates.isPublished;
     if (updates.verificationStatus) nextVerification = updates.verificationStatus;
+
+    if (nextApproval === 'rejected') {
+      if (updates.isPublished === true) {
+        return { error: 'Rejected listings cannot be published.', status: 400 };
+      }
+      nextPublished = false;
+      nextVerification = 'Rejected';
+    } else if (nextApproval !== 'approved') {
+      if (updates.isPublished === true) {
+        return { error: 'Only approved listings can be published.', status: 400 };
+      }
+      nextPublished = false;
+    }
   } else if (!actor.isVerified || nextApproval === 'rejected' || nextApproval === 'changes_requested') {
     nextApproval = 'pending';
     nextPublished = false;
@@ -1105,17 +1309,23 @@ export async function updatePropertyForActor(
 
   const mergedDraft: Property = {
     ...existing,
-    name: updates.name?.trim() || existing.name,
+    name: (updates.name?.trim() || existing.name).slice(0, 160),
     category: nextCategory,
-    location: updates.location?.trim() || existing.location,
-    locality: updates.locality?.trim() || existing.locality,
-    rent: updates.rent !== undefined ? Math.max(1, Math.round(Number(updates.rent))) : existing.rent,
+    location: (updates.location?.trim() || existing.location).slice(0, 240),
+    locality: (updates.locality?.trim() || existing.locality).slice(0, 100),
+    rent:
+      updates.rent !== undefined && Number.isFinite(Number(updates.rent))
+        ? Math.min(50_000_000, Math.max(1, Math.round(Number(updates.rent))))
+        : existing.rent,
     deposit:
-      updates.deposit !== undefined
-        ? Math.max(0, Math.round(Number(updates.deposit)))
+      updates.deposit !== undefined && Number.isFinite(Number(updates.deposit))
+        ? Math.min(500_000_000, Math.max(0, Math.round(Number(updates.deposit))))
         : existing.deposit,
-    distance: updates.distance !== undefined ? Number(updates.distance) : existing.distance,
-    nearestHub: updates.nearestHub?.trim() || existing.nearestHub,
+    distance:
+      updates.distance !== undefined && Number.isFinite(Number(updates.distance))
+        ? Math.max(0, Number(updates.distance))
+        : existing.distance,
+    nearestHub: (updates.nearestHub?.trim() || existing.nearestHub).slice(0, 140),
     amenities: Array.isArray(updates.amenities)
       ? normalizeAmenitiesList(updates.amenities)
       : existing.amenities,
@@ -1128,23 +1338,24 @@ export async function updatePropertyForActor(
     isPrivate: typeof updates.isPrivate === 'boolean' ? updates.isPrivate : existing.isPrivate,
     sourceDetails: mergedSourceDetails,
     coordinates:
-      Array.isArray(updates.coordinates) && updates.coordinates.length === 2
+      Array.isArray(updates.coordinates) &&
+      updates.coordinates.length === 2 &&
+      Number.isFinite(Number(updates.coordinates[0])) &&
+      Number.isFinite(Number(updates.coordinates[1]))
         ? [Number(updates.coordinates[0]), Number(updates.coordinates[1])]
         : existing.coordinates,
     imageUrl: updates.imageUrl
       ? normalizeServerImageUrl(updates.imageUrl, nextCategory)
       : existing.imageUrl,
     description:
-      updates.description !== undefined ? updates.description.trim() : existing.description,
+      updates.description !== undefined
+        ? updates.description.trim().slice(0, 2000)
+        : existing.description,
     specs: updates.specs
-      ? {
-          areaSqFt: Number(updates.specs.areaSqFt ?? existing.specs.areaSqFt),
-          occupancyOrType: updates.specs.occupancyOrType || existing.specs.occupancyOrType,
-          furnishing: updates.specs.furnishing || existing.specs.furnishing,
-          ...(existing.specs.historicalDataset
-            ? { historicalDataset: existing.specs.historicalDataset }
-            : {}),
-        }
+      ? sanitizePropertySpecsPayload(
+          { ...existing.specs, ...updates.specs },
+          existing.specs.historicalDataset
+        )
       : existing.specs,
     updatedAt: now,
   };
@@ -1184,12 +1395,64 @@ export async function updatePropertyForActor(
         .eq('is_primary', true);
     }
 
+    const statusChanged =
+      existing.approvalStatus !== nextApproval ||
+      Boolean(existing.isPublished) !== Boolean(nextPublished) ||
+      existing.verificationStatus !== nextVerification;
+
+    if (statusChanged) {
+      const editAuditNote =
+        actor.role !== 'admin' && nextApproval === 'pending'
+          ? 'Listing edited by Provider; returned to Pending Audit for Admin review'
+          : `Moderation/publication status updated during ${actor.role === 'admin' ? 'Admin' : 'Provider'} edit`;
+
+      await insertSupabaseVerificationLog(client, {
+        propertyId,
+        actorUserId: actor.id,
+        previousStatus: existing.verificationStatus,
+        newStatus: nextVerification,
+        previousApproval: existing.approvalStatus || 'pending',
+        newApproval: nextApproval,
+        previousPublished: Boolean(existing.isPublished),
+        newPublished: Boolean(nextPublished),
+        notes: editAuditNote,
+        createdAt: now,
+      });
+    }
+
     return { property: mapSupabaseRowToProperty(data as SupabasePropertyRow), status: 200 };
   }
 
   const all = readLocalPropertiesFile();
   const next = all.map((p) => (p.id === propertyId ? merged : p));
   writeLocalPropertiesFile(next);
+
+  if (
+    existing.approvalStatus !== nextApproval ||
+    Boolean(existing.isPublished) !== Boolean(nextPublished) ||
+    existing.verificationStatus !== nextVerification
+  ) {
+    const editAuditNote =
+      actor.role !== 'admin' && nextApproval === 'pending'
+        ? 'Listing edited by Provider; returned to Pending Audit for Admin review'
+        : `Moderation/publication status updated during ${actor.role === 'admin' ? 'Admin' : 'Provider'} edit`;
+    appendLocalVerificationLog(
+      {
+        propertyId,
+        actorUserId: actor.id,
+        previousStatus: existing.verificationStatus,
+        newStatus: nextVerification,
+        previousApproval: existing.approvalStatus || 'pending',
+        newApproval: nextApproval,
+        previousPublished: Boolean(existing.isPublished),
+        newPublished: Boolean(nextPublished),
+        notes: editAuditNote,
+        createdAt: now,
+      },
+      actor
+    );
+  }
+
   return { property: merged, status: 200 };
 }
 
@@ -1233,17 +1496,27 @@ export async function deletePropertyForActor(
 
 // --- Admin Moderation & Verification Audit Trail ---
 
-export type AdminVerificationDecision = 'approve' | 'reject' | 'changes_requested' | 'pending';
+export type AdminVerificationDecision =
+  | 'approve'
+  | 'reject'
+  | 'changes_requested'
+  | 'pending'
+  | 'publish'
+  | 'unpublish';
 
 export async function verifyPropertyByAdmin(
   propertyId: string,
   decision: AdminVerificationDecision,
   actor: UserProfile,
   notes = '',
-  explicitVerificationStatus?: VerificationStatus
+  explicitVerificationStatus?: VerificationStatus,
+  publishOnApprove = true
 ): Promise<{ property?: Property; error?: string; status?: number }> {
   if (actor.role !== 'admin') {
-    return { error: 'Only administrators can verify or reject listings.', status: 403 };
+    return {
+      error: 'Only administrators can verify, reject, or change publication status of listings.',
+      status: 403,
+    };
   }
 
   const existing = await getPropertyByIdRaw(propertyId);
@@ -1251,6 +1524,7 @@ export async function verifyPropertyByAdmin(
     return { error: 'Property listing not found.', status: 404 };
   }
 
+  const trimmedNotes = typeof notes === 'string' ? notes.trim() : '';
   let nextApproval: ApprovalStatus = 'pending';
   let nextPublished = false;
   let nextVerification: VerificationStatus = 'Pending Audit';
@@ -1266,12 +1540,12 @@ export async function verifyPropertyByAdmin(
     if (isHistorical) {
       return {
         error:
-          'Historical dataset listings are archival records and cannot be published as available or verified properties.',
+          'Historical dataset listings are archival records and cannot be approved or published as available properties.',
         status: 400,
       };
     }
     nextApproval = 'approved';
-    nextPublished = true;
+    nextPublished = existing.isPrivate ? false : Boolean(publishOnApprove);
     if (existing.isSample) {
       nextVerification =
         explicitVerificationStatus === 'Academic Dataset' ||
@@ -1284,15 +1558,29 @@ export async function verifyPropertyByAdmin(
       nextVerification =
         explicitVerificationStatus &&
         explicitVerificationStatus !== 'Demo Verified' &&
-        explicitVerificationStatus !== 'Academic Dataset'
+        explicitVerificationStatus !== 'Academic Dataset' &&
+        explicitVerificationStatus !== 'Rejected' &&
+        explicitVerificationStatus !== 'Pending Audit'
           ? explicitVerificationStatus
           : 'Verified';
     }
   } else if (decision === 'reject') {
+    if (trimmedNotes.length < 5) {
+      return {
+        error: 'A clear rejection reason (at least 5 characters) is required when rejecting a listing.',
+        status: 400,
+      };
+    }
     nextApproval = 'rejected';
     nextPublished = false;
     nextVerification = 'Rejected';
   } else if (decision === 'changes_requested') {
+    if (isHistorical) {
+      return {
+        error: 'Historical dataset listings are read-only archive records.',
+        status: 400,
+      };
+    }
     nextApproval = 'changes_requested';
     nextPublished = false;
     nextVerification = 'Pending Audit';
@@ -1300,32 +1588,80 @@ export async function verifyPropertyByAdmin(
     nextApproval = 'pending';
     nextPublished = false;
     nextVerification = isHistorical ? 'Academic Dataset' : 'Pending Audit';
+  } else if (decision === 'publish') {
+    if (isHistorical) {
+      return {
+        error: 'Historical dataset listings cannot be published as available properties.',
+        status: 400,
+      };
+    }
+    if (existing.approvalStatus !== 'approved') {
+      return {
+        error: 'Only approved listings can be published. Approve the listing first.',
+        status: 400,
+      };
+    }
+    if (existing.isPrivate) {
+      return {
+        error: 'Private listings cannot be published to public search.',
+        status: 400,
+      };
+    }
+    nextApproval = 'approved';
+    nextPublished = true;
+    nextVerification =
+      existing.verificationStatus === 'Rejected' || existing.verificationStatus === 'Pending Audit'
+        ? existing.isSample
+          ? 'Demo Verified'
+          : 'Verified'
+        : existing.verificationStatus;
+  } else if (decision === 'unpublish') {
+    if (isHistorical) {
+      return {
+        error: 'Historical dataset listings are already archival and unpublished.',
+        status: 400,
+      };
+    }
+    nextApproval = existing.approvalStatus || 'pending';
+    nextPublished = false;
+    nextVerification = existing.verificationStatus;
   } else {
     return { error: 'Invalid verification decision.', status: 400 };
   }
 
   const now = new Date().toISOString();
   const existingSourceDetails = normalizePropertySourceDetails(existing);
+  const nextNotes =
+    decision === 'reject'
+      ? trimmedNotes
+      : decision === 'approve'
+        ? trimmedNotes || 'Approved by platform administrator'
+        : trimmedNotes || existingSourceDetails.verificationNotes;
+
   const nextSourceDetails: PropertySourceDetails = {
     ...existingSourceDetails,
-    verificationNotes: notes.trim() || existingSourceDetails.verificationNotes,
+    ...(nextNotes ? { verificationNotes: nextNotes } : {}),
     lastUpdatedAt: now,
   };
-  if (!existing.isSample && !isHistorical && decision === 'approve') {
-    nextSourceDetails.lastVerifiedAt = now;
+  if (!existing.isSample && !isHistorical && nextApproval === 'approved' && nextVerification === 'Verified') {
+    nextSourceDetails.lastVerifiedAt =
+      decision === 'approve' ? now : existingSourceDetails.lastVerifiedAt || now;
   } else {
     delete nextSourceDetails.lastVerifiedAt;
   }
 
   const nextSpecsWithProvenance = {
-    areaSqFt: existing.specs.areaSqFt,
-    occupancyOrType: existing.specs.occupancyOrType,
-    furnishing: existing.specs.furnishing,
-    ...(existing.specs.historicalDataset
-      ? { historicalDataset: existing.specs.historicalDataset }
-      : {}),
+    ...sanitizePropertySpecsPayload(existing.specs, existing.specs.historicalDataset),
     provenance: nextSourceDetails,
   };
+
+  const auditNoteText =
+    trimmedNotes ||
+    (decision === 'publish'
+      ? 'Listing published to public search by Administrator'
+      : decision === 'unpublish'
+        ? 'Listing unpublished from public search by Administrator'
+        : `Admin decision: ${decision}`);
 
   if (await useSupabaseProperties()) {
     const client = getSupabaseAdmin();
@@ -1351,19 +1687,18 @@ export async function verifyPropertyByAdmin(
       return { error: 'Failed to record verification decision.', status: 500 };
     }
 
-    const { error: logError } = await client.from('verification_logs').insert({
-      property_id: propertyId,
-      actor_user_id: actor.id,
-      previous_status: existing.verificationStatus,
-      new_status: nextVerification,
-      previous_approval: existing.approvalStatus || 'pending',
-      new_approval: nextApproval,
-      notes: notes.trim() || `Admin decision: ${decision}`,
+    await insertSupabaseVerificationLog(client, {
+      propertyId,
+      actorUserId: actor.id,
+      previousStatus: existing.verificationStatus,
+      newStatus: nextVerification,
+      previousApproval: existing.approvalStatus || 'pending',
+      newApproval: nextApproval,
+      previousPublished: Boolean(existing.isPublished),
+      newPublished: Boolean(nextPublished),
+      notes: auditNoteText,
+      createdAt: now,
     });
-
-    if (logError) {
-      console.error('Supabase verification_logs insert warning:', logError.message);
-    }
 
     return { property: mapSupabaseRowToProperty(data as SupabasePropertyRow), status: 200 };
   }
@@ -1380,19 +1715,21 @@ export async function verifyPropertyByAdmin(
   const all = readLocalPropertiesFile();
   writeLocalPropertiesFile(all.map((p) => (p.id === propertyId ? updated : p)));
 
-  const logs = readLocalLogsFile();
-  logs.unshift({
-    id: `LOG-${crypto.randomUUID()}`,
-    propertyId,
-    actorUserId: actor.id,
-    previousStatus: existing.verificationStatus,
-    newStatus: nextVerification,
-    previousApproval: existing.approvalStatus || 'pending',
-    newApproval: nextApproval,
-    notes: notes.trim() || `Admin decision: ${decision}`,
-    createdAt: now,
-  });
-  writeLocalLogsFile(logs);
+  appendLocalVerificationLog(
+    {
+      propertyId,
+      actorUserId: actor.id,
+      previousStatus: existing.verificationStatus,
+      newStatus: nextVerification,
+      previousApproval: existing.approvalStatus || 'pending',
+      newApproval: nextApproval,
+      previousPublished: Boolean(existing.isPublished),
+      newPublished: Boolean(nextPublished),
+      notes: auditNoteText,
+      createdAt: now,
+    },
+    actor
+  );
 
   return { property: updated, status: 200 };
 }
@@ -1410,6 +1747,8 @@ export async function listVerificationLogsForProperty(
     return { error: 'Access denied.', status: 403 };
   }
 
+  const includeActorEmail = actor.role === 'admin';
+
   if (await useSupabaseProperties()) {
     const client = getSupabaseAdmin();
     if (!client) {
@@ -1426,24 +1765,128 @@ export async function listVerificationLogsForProperty(
       return { error: 'Failed to load verification audit logs.', status: 500 };
     }
 
+    const rows = (data || []) as Array<Record<string, any>>;
+    const actorIds = Array.from(
+      new Set(
+        rows
+          .map((r) => (typeof r.actor_user_id === 'string' ? r.actor_user_id : null))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const actorMap = new Map<string, { fullName: string; role: string; email?: string }>();
+    if (actorIds.length > 0) {
+      const { data: userRows, error: userErr } = await client
+        .from('users')
+        .select('id, full_name, role, email')
+        .in('id', actorIds);
+
+      if (userErr) {
+        console.warn('Supabase verification_logs actor lookup warning:', userErr.message);
+      } else {
+        for (const u of (userRows || []) as Array<Record<string, any>>) {
+          if (typeof u.id === 'string') {
+            actorMap.set(u.id, {
+              fullName: String(u.full_name || ''),
+              role: String(u.role || ''),
+              ...(includeActorEmail && typeof u.email === 'string' ? { email: u.email } : {}),
+            });
+          }
+        }
+      }
+    }
+
+    const mapped: VerificationLogEntry[] = rows.map((row) => {
+      const actorId = typeof row.actor_user_id === 'string' ? row.actor_user_id : null;
+      const actorInfo = actorId ? actorMap.get(actorId) : undefined;
+      const previousPublished =
+        typeof row.previous_published === 'boolean' ? row.previous_published : null;
+      const newPublished = typeof row.new_published === 'boolean' ? row.new_published : null;
+      const previousStatus = row.previous_status ? String(row.previous_status) : null;
+      const newStatus = String(row.new_status || '');
+      const previousApproval = row.previous_approval ? String(row.previous_approval) : null;
+      const newApproval = String(row.new_approval || '');
+      const notes = String(row.notes || '');
+
+      return {
+        id: String(row.id),
+        propertyId: String(row.property_id),
+        actorUserId: actorId,
+        actorName: actorInfo?.fullName || null,
+        actorRole: actorInfo?.role || null,
+        ...(includeActorEmail && actorInfo?.email ? { actorEmail: actorInfo.email } : {}),
+        eventType: classifyAuditLogEvent({
+          previousStatus,
+          newStatus,
+          previousApproval,
+          newApproval,
+          previousPublished,
+          newPublished,
+          notes,
+        }),
+        previousStatus,
+        newStatus,
+        previousApproval,
+        newApproval,
+        previousPublished,
+        newPublished,
+        notes,
+        createdAt: String(row.created_at),
+      };
+    });
+
     return {
-      logs: (data || []).map((row: any) => ({
-        id: row.id,
-        propertyId: row.property_id,
-        actorUserId: row.actor_user_id,
-        previousStatus: row.previous_status,
-        newStatus: row.new_status,
-        previousApproval: row.previous_approval,
-        newApproval: row.new_approval,
-        notes: row.notes || '',
-        createdAt: row.created_at,
-      })),
+      logs: sortAuditLogsNewestFirst(mapped),
       status: 200,
     };
   }
 
+  const localUsers = readLegacyUsersFile();
+  const localUserMap = new Map(localUsers.map((u) => [u.id, u]));
+
+  const localLogs = readLocalLogsFile()
+    .filter((l) => l.propertyId === propertyId)
+    .map((l): VerificationLogEntry => {
+      const actorId = l.actorUserId ?? null;
+      const resolvedUser = actorId ? localUserMap.get(actorId) : undefined;
+      const previousPublished =
+        typeof l.previousPublished === 'boolean' ? l.previousPublished : null;
+      const newPublished = typeof l.newPublished === 'boolean' ? l.newPublished : null;
+      const previousStatus = l.previousStatus ?? null;
+      const newStatus = l.newStatus;
+      const previousApproval = l.previousApproval ?? null;
+      const newApproval = l.newApproval;
+      const notes = l.notes || '';
+
+      return {
+        id: l.id,
+        propertyId: l.propertyId,
+        actorUserId: actorId,
+        actorName: resolvedUser?.fullName ?? l.actorName ?? null,
+        actorRole: resolvedUser?.role ?? l.actorRole ?? null,
+        ...(includeActorEmail && resolvedUser?.email ? { actorEmail: resolvedUser.email } : {}),
+        eventType: classifyAuditLogEvent({
+          previousStatus,
+          newStatus,
+          previousApproval,
+          newApproval,
+          previousPublished,
+          newPublished,
+          notes,
+        }),
+        previousStatus,
+        newStatus,
+        previousApproval,
+        newApproval,
+        previousPublished,
+        newPublished,
+        notes,
+        createdAt: l.createdAt,
+      };
+    });
+
   return {
-    logs: readLocalLogsFile().filter((l) => l.propertyId === propertyId),
+    logs: sortAuditLogsNewestFirst(localLogs),
     status: 200,
   };
 }

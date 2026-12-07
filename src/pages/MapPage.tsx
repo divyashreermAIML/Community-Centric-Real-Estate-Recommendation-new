@@ -17,6 +17,14 @@ import {
   normalizePropertyCategory,
   propertyMatchesLocality,
 } from '../utils/amenities';
+import { fetchCurrentMarketFromApi, type CurrentMarketApiResponse } from '../utils/storage';
+import { buildLocalityIntelligenceSnapshot } from '../utils/localityIntelligence';
+import {
+  getPropertyDemoEnrichment,
+  PROVENANCE_STATE_META,
+} from '../utils/demoEnrichment';
+import { getDisplayPriceInfo } from '../utils/marketplaceHelpers';
+import { ProvenanceLegend } from '../components/common/ProvenanceLegend';
 
 interface MapPageProps {
   properties: Property[];
@@ -32,6 +40,26 @@ export const MapPage: React.FC<MapPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<PropertyCategory | 'All'>('All');
   const [selectedLocality, setSelectedLocality] = useState('All Localities');
   const [activeProperty, setActiveProperty] = useState<Property | null>(externalSelectedProp || null);
+  const [compareCorridors, setCompareCorridors] = useState<[string, string, string]>([
+    'Koramangala',
+    'Indiranagar',
+    'HSR Layout',
+  ]);
+  const [marketSummary, setMarketSummary] = useState<CurrentMarketApiResponse | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchCurrentMarketFromApi()
+      .then((res) => {
+        if (mounted) setMarketSummary(res);
+      })
+      .catch(() => {
+        // Gracefully show catalog metrics only if benchmark endpoint unavailable
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Approved public properties only
   const publicProperties = useMemo(
@@ -42,6 +70,14 @@ export const MapPage: React.FC<MapPageProps> = ({
   const availableLocalities = useMemo(
     () => getAvailableLocalityOptions(publicProperties),
     [publicProperties]
+  );
+
+  const corridorSnapshots = useMemo(
+    () =>
+      compareCorridors.map((loc) =>
+        buildLocalityIntelligenceSnapshot(loc, publicProperties, marketSummary?.latestBenchmarks)
+      ),
+    [compareCorridors, publicProperties, marketSummary]
   );
 
   // Keep Location Inspector synchronized when external selectedProperty changes
@@ -146,6 +182,8 @@ export const MapPage: React.FC<MapPageProps> = ({
         </div>
       </div>
 
+      <ProvenanceLegend compact />
+
       {/* Main Map View + Sidebar Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         
@@ -159,9 +197,14 @@ export const MapPage: React.FC<MapPageProps> = ({
             height="580px"
           />
 
-          <div className="text-[11px] text-slate-500 bg-white p-3 rounded-xl border border-slate-200 flex items-center justify-between">
-            <span>Click any map pin to view property preview and open details.</span>
-            <span className="font-mono text-slate-400">Total pinned: {filteredProperties.length} locations</span>
+          <div className="text-[11px] text-slate-500 bg-white p-3 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Click any map pin to inspect approximate locality coordinates, demo enrichment notices, or verified listings.
+            </span>
+            <span className="font-mono text-slate-500">
+              {filteredProperties.filter((p) => getPropertyDemoEnrichment(p).coordinates.available).length} mapped ·{' '}
+              {filteredProperties.filter((p) => !getPropertyDemoEnrichment(p).coordinates.available).length} coords unavailable
+            </span>
           </div>
         </div>
 
@@ -179,6 +222,8 @@ export const MapPage: React.FC<MapPageProps> = ({
           {activeProperty ? (
             (() => {
               const sourceInfo = getPropertySourceInfo(activeProperty);
+              const enrichment = getPropertyDemoEnrichment(activeProperty);
+              const priceInfo = getDisplayPriceInfo(activeProperty);
               const updatedLabel = sourceInfo.lastUpdatedAt
                 ? new Date(sourceInfo.lastUpdatedAt).toLocaleDateString('en-IN', {
                     day: 'numeric',
@@ -188,40 +233,52 @@ export const MapPage: React.FC<MapPageProps> = ({
                 : '';
               return (
             <div className="space-y-4 animate-in fade-in duration-150">
-              <div className="relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
-                <img
-                  src={resolvePropertyImageUrl(activeProperty.imageUrl, activeProperty.category)}
-                  alt={activeProperty.name}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const target = e.currentTarget;
-                    const catFallback = CATEGORY_FALLBACK_IMAGES[activeProperty.category] || DEFAULT_FALLBACK_IMAGE;
-                    if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
-                      target.src = DEFAULT_FALLBACK_IMAGE;
-                    } else {
-                      target.src = catFallback;
-                    }
-                  }}
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute top-2 left-2 bg-[#144234] text-white text-[10px] font-bold px-2 py-0.5 rounded">
-                  {activeProperty.category}
+              <div className="space-y-1">
+                <div className="relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
+                  <img
+                    src={enrichment.image.imageUrl || resolvePropertyImageUrl(activeProperty.imageUrl, activeProperty.category)}
+                    alt={activeProperty.name}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      const catFallback =
+                        enrichment.image.fallbackUrl ||
+                        CATEGORY_FALLBACK_IMAGES[activeProperty.category] ||
+                        DEFAULT_FALLBACK_IMAGE;
+                      if (target.src.includes(catFallback) || target.src.endsWith(DEFAULT_FALLBACK_IMAGE)) {
+                        target.src = DEFAULT_FALLBACK_IMAGE;
+                      } else {
+                        target.src = catFallback;
+                      }
+                    }}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute top-2 left-2 bg-[#144234] text-white text-[10px] font-bold px-2 py-0.5 rounded">
+                    {activeProperty.category}
+                  </div>
+                  <div
+                    className={`absolute top-2 right-2 text-[10px] font-semibold px-2 py-0.5 rounded border shadow-xs flex items-center gap-1 ${
+                      sourceInfo.verificationTone === 'verified'
+                        ? 'bg-emerald-50/95 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50/95 text-amber-900 border-amber-200'
+                    }`}
+                  >
+                    {sourceInfo.verificationTone === 'verified' ? (
+                      <ShieldCheck className="w-3 h-3 text-[#059669]" />
+                    ) : sourceInfo.verificationTone === 'sample' ? (
+                      <Database className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <Clock className="w-3 h-3 text-amber-700" />
+                    )}
+                    <span>{sourceInfo.badgeLabel}</span>
+                  </div>
                 </div>
                 <div
-                  className={`absolute top-2 right-2 text-[10px] font-semibold px-2 py-0.5 rounded border shadow-xs flex items-center gap-1 ${
-                    sourceInfo.verificationTone === 'verified'
-                      ? 'bg-emerald-50/95 text-emerald-800 border-emerald-200'
-                      : 'bg-amber-50/95 text-amber-900 border-amber-200'
+                  className={`text-[10px] px-2.5 py-1 rounded border font-medium ${
+                    PROVENANCE_STATE_META[enrichment.image.provenanceState].surfaceClass
                   }`}
                 >
-                  {sourceInfo.verificationTone === 'verified' ? (
-                    <ShieldCheck className="w-3 h-3 text-[#059669]" />
-                  ) : sourceInfo.verificationTone === 'sample' ? (
-                    <Database className="w-3 h-3 text-amber-700" />
-                  ) : (
-                    <Clock className="w-3 h-3 text-amber-700" />
-                  )}
-                  <span>{sourceInfo.badgeLabel}</span>
+                  {enrichment.image.label}
                 </div>
               </div>
 
@@ -236,10 +293,22 @@ export const MapPage: React.FC<MapPageProps> = ({
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2 text-xs">
                 <div className="flex justify-between items-baseline">
-                  <span className="text-slate-500">Monthly Rent:</span>
-                  <span className="font-mono tabular-nums font-bold text-base text-[#144234]">
-                    ₹{activeProperty.rent.toLocaleString('en-IN')}/mo
+                  <span className="text-slate-500">
+                    {priceInfo.transactionType === 'Buy' ? 'Asking Price:' : 'Monthly Rent:'}
                   </span>
+                  <span className="font-mono tabular-nums font-bold text-base text-[#144234]">
+                    {priceInfo.formattedPrimary}
+                    {priceInfo.transactionType === 'Rent' ? '/mo' : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline gap-2">
+                  <span className="text-slate-500">Security Deposit:</span>
+                  <div className="text-right">
+                    <span className="font-mono font-semibold text-slate-800 block">
+                      {enrichment.deposit.displayValue}
+                    </span>
+                    <span className="text-[10px] text-slate-500">{enrichment.deposit.label}</span>
+                  </div>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">
@@ -248,6 +317,21 @@ export const MapPage: React.FC<MapPageProps> = ({
                   <span className="font-medium text-slate-800 text-right">
                     {getGenuineConfigurationLabel(activeProperty)}
                   </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">GPS Precision:</span>
+                  <div className="text-right">
+                    <span className="font-mono text-[11px] text-slate-800 block">
+                      {enrichment.coordinates.formattedCoords}
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium ${
+                        PROVENANCE_STATE_META[enrichment.coordinates.provenanceState].textClass
+                      }`}
+                    >
+                      {enrichment.coordinates.label}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Transit Hub:</span>
@@ -261,14 +345,23 @@ export const MapPage: React.FC<MapPageProps> = ({
                       : `${activeProperty.distance} km from ${activeProperty.nearestHub || 'Local Hub'}`}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Community Score:</span>
-                  {sourceInfo.communityDataUnknown ? (
+                  {sourceInfo.communityDataUnknown || !enrichment.community.available ? (
                     <span className="font-semibold text-amber-800">Unknown</span>
                   ) : (
-                    <span className="font-mono font-bold text-slate-900">
-                      {activeProperty.communityScore}/100
-                    </span>
+                    <div className="text-right">
+                      <span className="font-mono font-bold text-slate-900 block">
+                        {enrichment.community.scoreOutOfTen?.toFixed(1)}/10 ({activeProperty.communityScore}/100)
+                      </span>
+                      <span
+                        className={`text-[10px] font-medium ${
+                          PROVENANCE_STATE_META[enrichment.community.provenanceState].textClass
+                        }`}
+                      >
+                        {enrichment.community.label}
+                      </span>
+                    </div>
                   )}
                 </div>
                 <div className="flex justify-between">
@@ -282,6 +375,19 @@ export const MapPage: React.FC<MapPageProps> = ({
                     <span className="text-slate-800 truncate max-w-[180px] text-right">
                       {activeProperty.transport.nearestMetroStation} ({activeProperty.transport.distanceToMetroKm} km)
                     </span>
+                  )}
+                </div>
+                <div className="pt-1.5 border-t border-slate-200/70 space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Amenities:</span>
+                    <span className="text-[10px] font-medium text-slate-600 text-right">
+                      {enrichment.amenities.label}
+                    </span>
+                  </div>
+                  {enrichment.amenities.available && (
+                    <div className="text-[11px] text-slate-700 truncate">
+                      {enrichment.amenities.amenities.slice(0, 4).join(' · ')}
+                    </div>
                   )}
                 </div>
                 <div className="flex justify-between pt-1.5 border-t border-slate-200/70">
@@ -370,6 +476,110 @@ export const MapPage: React.FC<MapPageProps> = ({
         </div>
 
       </div>
+
+      {/* Bengaluru Locality Intelligence Side-by-Side Comparison */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              Bengaluru Micro-Market Comparison (Compare 3 Corridors Side-by-Side)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Compares live catalog asking medians, RentWise snapshots, measured community scores, and nearest Metro distance. Unavailable metrics show explicitly rather than being guessed.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {corridorSnapshots.map((snap, idx) => (
+            <div key={idx} className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-3 text-xs">
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Corridor #{idx + 1}
+                </label>
+                <select
+                  value={compareCorridors[idx]}
+                  onChange={(e) => {
+                    const next: [string, string, string] = [...compareCorridors] as [
+                      string,
+                      string,
+                      string,
+                    ];
+                    next[idx] = e.target.value;
+                    setCompareCorridors(next);
+                  }}
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900"
+                >
+                  {availableLocalities
+                    .filter((l) => l !== 'All Localities')
+                    .map((loc) => (
+                      <option key={loc} value={loc}>
+                        {loc}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Active Catalog Listings:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {snap.activeListingsCount} ({snap.rentListingsCount} Rent · {snap.buyListingsCount} Buy)
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Catalog Median Rent:</span>
+                  <span className="font-mono font-bold text-[#144234]">
+                    {snap.medianRentInr !== null
+                      ? `₹${snap.medianRentInr.toLocaleString('en-IN')}/mo`
+                      : 'Data unavailable'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Buy Price / sq.ft:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {snap.medianBuyPricePerSqFtInr !== null
+                      ? `₹${snap.medianBuyPricePerSqFtInr.toLocaleString('en-IN')}/sq.ft`
+                      : 'No Buy listings'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">RentWise Benchmark:</span>
+                  <span className="font-mono font-semibold text-[#0F2744]">
+                    {snap.currentMarketMedianInr !== null
+                      ? `₹${snap.currentMarketMedianInr.toLocaleString('en-IN')}/mo`
+                      : 'Data unavailable'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Avg Community Index:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {snap.avgCommunityScore !== null
+                      ? `${snap.avgCommunityScore}/100`
+                      : 'Data unavailable'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Nearest Metro (Catalog):</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {snap.nearestMetroKm !== null
+                      ? `${snap.nearestMetroKm} km`
+                      : 'Data unavailable'}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedLocality(snap.locality)}
+                className="w-full py-1.5 rounded-lg border border-[#144234]/30 bg-white text-[#144234] font-semibold hover:bg-[#144234]/5 transition-colors"
+              >
+                Focus Map on {snap.locality}
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 };

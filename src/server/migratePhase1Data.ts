@@ -45,6 +45,24 @@ export function getPhase2MigrationSql(): string {
   return fs.readFileSync(sqlPath, 'utf8');
 }
 
+export function listAllMigrationSqlScripts(): Array<{ filename: string; sql: string }> {
+  const migrationsDir = path.resolve(process.cwd(), 'supabase', 'migrations');
+  const orderedFiles = [
+    '001_phase2_schema.sql',
+    '002_current_rental_market.sql',
+    '003_genuine_properties.sql',
+    '004_verification_log_publication_fields.sql',
+    '005_user_preferences_and_metrics.sql',
+  ];
+  return orderedFiles
+    .map((filename) => {
+      const fullPath = path.join(migrationsDir, filename);
+      if (!fs.existsSync(fullPath)) return null;
+      return { filename, sql: fs.readFileSync(fullPath, 'utf8') };
+    })
+    .filter((item): item is { filename: string; sql: string } => Boolean(item));
+}
+
 function readLocalPropertiesIfExists(): Property[] {
   const dir = resolveWritableDataDir();
   if (!dir) return [];

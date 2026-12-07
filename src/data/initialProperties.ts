@@ -673,7 +673,9 @@ export const BENGALURU_LOCALITIES = [
   'Rajajinagar',
   'Hebbal',
   'BTM Layout',
-  'Marathahalli'
+  'Marathahalli',
+  'Sarjapur Road',
+  'Peenya'
 ];
 
 export const ALL_AVAILABLE_AMENITIES = [

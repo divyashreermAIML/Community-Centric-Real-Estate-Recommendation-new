@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { INITIAL_PROPERTIES } from '../../data/initialProperties.ts';
+import { ILLUSTRATIVE_DEMO_PROPERTIES } from '../../data/illustrativeDemoProperties.ts';
+import { COMPARATIVE_SAMPLE_PROPERTIES } from '../../data/comparativeSampleProperties.ts';
 import {
   calculatePropertySuitability,
   DEFAULT_MCDA_WEIGHTS,
@@ -373,5 +375,256 @@ test('MCDA Strict Eligibility, BHK/Furnishing, Community Threshold & Unknown Dat
     assert.ok(html.includes('Over-Budget Alternative #1'));
     assert.ok(html.includes('Minimum monthly budget'));
     assert.ok(html.includes('Maximum monthly budget'));
+  });
+
+  await t.test('Expanded comparative catalog returns >= 2 exact matches across Residential, Student PG, and Commercial without BHK leakage', () => {
+    const fullPublicCatalog = [
+      ...PUBLIC_PROPS,
+      ...ILLUSTRATIVE_DEMO_PROPERTIES,
+      ...COMPARATIVE_SAMPLE_PROPERTIES,
+    ];
+
+    const resEval = evaluateRecommendations(fullPublicCatalog, {
+      userType: 'Family',
+      preferredCategory: 'Residential',
+      targetLocality: 'All Localities',
+      minBudget: 25000,
+      maxBudget: 45000,
+      maxDistanceKm: 3.0,
+      requiredAmenities: ['Power Backup', 'Covered Parking'],
+      requiresMetro: false,
+      minCommunityScore: 75,
+      preferredBhk: '2 BHK',
+      preferredFurnishing: 'Any',
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+    assert.equal(resEval.hasExactMatches, true);
+    assert.ok(resEval.exactMatches.length >= 4);
+    assert.ok(resEval.exactMatches.every((r) => r.property.category === 'Residential'));
+
+    // Student PG & Commercial must ignore preferredBhk='2 BHK' if passed in prefs
+    const pgEval = evaluateRecommendations(fullPublicCatalog, {
+      userType: 'Student',
+      preferredCategory: 'Student PG',
+      targetLocality: 'All Localities',
+      minBudget: 8000,
+      maxBudget: 15000,
+      maxDistanceKm: 3.0,
+      requiredAmenities: ['High-Speed WiFi', 'Power Backup'],
+      requiresMetro: false,
+      minCommunityScore: 75,
+      preferredBhk: '2 BHK',
+      preferredFurnishing: 'Any',
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+    assert.equal(pgEval.hasExactMatches, true);
+    assert.ok(pgEval.exactMatches.length >= 6);
+    assert.ok(pgEval.exactMatches.every((r) => r.property.category === 'Student PG'));
+
+    const commEval = evaluateRecommendations(fullPublicCatalog, {
+      userType: 'Startup / Business',
+      preferredCategory: 'Commercial',
+      targetLocality: 'Koramangala',
+      minBudget: 40000,
+      maxBudget: 120000,
+      maxDistanceKm: 3.0,
+      requiredAmenities: ['High-Speed WiFi', 'Power Backup'],
+      requiresMetro: false,
+      minCommunityScore: 75,
+      preferredBhk: '2 BHK',
+      preferredFurnishing: 'Any',
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+    assert.equal(commEval.hasExactMatches, true);
+    assert.ok(commEval.exactMatches.length >= 2);
+    assert.ok(commEval.exactMatches.every((r) => r.property.category === 'Commercial'));
+  });
+
+  await t.test('Strict locality filtering: Whitefield (and normalized spelling variants) excludes Malleshwaram, BTM Layout, Indiranagar & hub-mention false positives', () => {
+    const fullPublicCatalog = [
+      ...PUBLIC_PROPS,
+      ...ILLUSTRATIVE_DEMO_PROPERTIES,
+      ...COMPARATIVE_SAMPLE_PROPERTIES,
+    ];
+
+    for (const localityInput of ['Whitefield', '  white field  ', 'WHITEFIELD']) {
+      const evalRes = evaluateRecommendations(fullPublicCatalog, {
+        userType: 'Working Professional',
+        preferredCategory: 'All',
+        targetLocality: localityInput,
+        minBudget: 0,
+        maxBudget: 250000,
+        maxDistanceKm: 5.0,
+        requiredAmenities: [],
+        requiresMetro: false,
+        minCommunityScore: 0,
+        preferredBhk: 'Any',
+        preferredFurnishing: 'Any',
+        strictLocality: true,
+        strictCategory: true,
+        strictBudget: true,
+        weights: { ...DEFAULT_MCDA_WEIGHTS },
+      });
+
+      assert.ok(evalRes.exactMatches.length > 0, `Whitefield exact matches expected for "${localityInput}"`);
+      assert.ok(
+        evalRes.exactMatches.every((r) => r.property.locality === 'Whitefield'),
+        'Exact matches must strictly contain Whitefield properties only'
+      );
+      const excludedLocalities = ['Malleshwaram', 'BTM Layout', 'Indiranagar', 'Koramangala', 'HSR Layout'];
+      for (const otherLoc of excludedLocalities) {
+        assert.equal(
+          evalRes.exactMatches.some((r) => r.property.locality === otherLoc),
+          false,
+          `${otherLoc} must NEVER appear in Whitefield exact matches`
+        );
+      }
+      assert.equal(evalRes.relaxedAlternatives.length, 0);
+    }
+
+    // Cross-locality mention inside nearestHub (e.g. Koramangala property referencing HSR or Bellandur) must NOT match HSR Layout / Bellandur strictly
+    const hsrStrict = evaluateRecommendations(fullPublicCatalog, {
+      userType: 'Student',
+      preferredCategory: 'All',
+      targetLocality: 'HSR Layout',
+      minBudget: 0,
+      maxBudget: 250000,
+      maxDistanceKm: 5.0,
+      requiredAmenities: [],
+      requiresMetro: false,
+      minCommunityScore: 0,
+      strictLocality: true,
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+    assert.ok(hsrStrict.exactMatches.every((r) => r.property.locality === 'HSR Layout'));
+  });
+
+  await t.test('Strict Student PG category filtering excludes Residential 1BHK and labels relaxed alternatives separately', () => {
+    const whitefieldRes1Bhk: Property = {
+      ...PUBLIC_PROPS.find((p) => p.category === 'Residential')!,
+      id: 'PROP-WF-1BHK-STRICT-TEST',
+      name: 'Whitefield Oakwood 1BHK Flat',
+      category: 'Residential',
+      locality: 'Whitefield',
+      location: 'ITPL Main Road, Whitefield, Bengaluru',
+      rent: 12000,
+      communityScore: 88,
+      approvalStatus: 'approved',
+      isPublished: true,
+      specs: {
+        areaSqFt: 620,
+        occupancyOrType: '1 BHK Apartment',
+        residentialBhk: '1 BHK',
+        furnishing: 'Semi-Furnished',
+      },
+    };
+    const testCatalog = [...PUBLIC_PROPS, ...ILLUSTRATIVE_DEMO_PROPERTIES, whitefieldRes1Bhk];
+
+    // Strict Student PG + Whitefield where only Residential exists -> 0 exact matches (no 1BHK leakage!)
+    const strictPgWf = evaluateRecommendations(testCatalog, {
+      userType: 'Student',
+      preferredCategory: 'Student PG',
+      targetLocality: 'Whitefield',
+      minBudget: 4000,
+      maxBudget: 15000,
+      maxDistanceKm: 5.0,
+      requiredAmenities: [],
+      requiresMetro: false,
+      minCommunityScore: 70,
+      preferredBhk: 'Any',
+      preferredFurnishing: 'Any',
+      strictLocality: true,
+      strictCategory: true,
+      strictBudget: true,
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+
+    assert.equal(strictPgWf.exactMatches.length, 0);
+    assert.equal(strictPgWf.nearbyAlternatives.length, 0);
+    assert.equal(strictPgWf.relaxedAlternatives.length, 0);
+    assert.ok(strictPgWf.emptyReason?.includes('Whitefield'));
+
+    // When user explicitly relaxes category constraint, Whitefield 1BHK appears ONLY in relaxedAlternatives with explanation
+    const relaxedCatPgWf = evaluateRecommendations(testCatalog, {
+      userType: 'Student',
+      preferredCategory: 'Student PG',
+      targetLocality: 'Whitefield',
+      minBudget: 4000,
+      maxBudget: 15000,
+      maxDistanceKm: 5.0,
+      requiredAmenities: [],
+      requiresMetro: false,
+      minCommunityScore: 70,
+      preferredBhk: 'Any',
+      preferredFurnishing: 'Any',
+      strictLocality: true,
+      strictCategory: false,
+      strictBudget: true,
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+
+    assert.equal(relaxedCatPgWf.exactMatches.length, 0);
+    assert.equal(relaxedCatPgWf.relaxedAlternatives.length, 1);
+    assert.equal(relaxedCatPgWf.relaxedAlternatives[0].property.id, 'PROP-WF-1BHK-STRICT-TEST');
+    assert.equal(relaxedCatPgWf.relaxedAlternatives[0].matchType, 'partial_alternative');
+    assert.ok(
+      relaxedCatPgWf.relaxedAlternatives[0].relaxedConstraints?.some((c) => /Category relaxed/i.test(c))
+    );
+
+    const relaxedHtml = renderToStaticMarkup(
+      React.createElement(RecommendationPage, {
+        properties: testCatalog,
+        preferences: {
+          userType: 'Student',
+          preferredCategory: 'Student PG',
+          targetLocality: 'Whitefield',
+          minBudget: 4000,
+          maxBudget: 15000,
+          maxDistanceKm: 5.0,
+          requiredAmenities: [],
+          requiresMetro: false,
+          minCommunityScore: 70,
+          preferredBhk: 'Any',
+          preferredFurnishing: 'Any',
+          strictLocality: true,
+          strictCategory: false,
+          strictBudget: true,
+          weights: { ...DEFAULT_MCDA_WEIGHTS },
+        },
+        onUpdatePreferences: () => {},
+        onSelectProperty: () => {},
+        compareIds: [],
+        onToggleCompare: () => {},
+      })
+    );
+    assert.ok(relaxedHtml.includes('No Exact Matches Found'));
+    assert.ok(relaxedHtml.includes('Relaxed Alternatives (1)'));
+    assert.ok(relaxedHtml.includes('Category relaxed'));
+  });
+
+  await t.test('Strict ₹10,000 maxBudget regression check never admits over-budget properties into exactMatches', () => {
+    const fullPublicCatalog = [
+      ...PUBLIC_PROPS,
+      ...ILLUSTRATIVE_DEMO_PROPERTIES,
+      ...COMPARATIVE_SAMPLE_PROPERTIES,
+    ];
+    const res = evaluateRecommendations(fullPublicCatalog, {
+      userType: 'Student',
+      preferredCategory: 'Student PG',
+      targetLocality: 'All Localities',
+      minBudget: 4000,
+      maxBudget: 10000,
+      maxDistanceKm: 5.0,
+      requiredAmenities: [],
+      requiresMetro: false,
+      minCommunityScore: 75,
+      strictLocality: true,
+      strictCategory: true,
+      strictBudget: true,
+      weights: { ...DEFAULT_MCDA_WEIGHTS },
+    });
+
+    assert.ok(res.exactMatches.every((r) => r.property.rent <= 10000));
+    assert.ok(res.exactMatches.every((r) => r.property.category === 'Student PG'));
   });
 });

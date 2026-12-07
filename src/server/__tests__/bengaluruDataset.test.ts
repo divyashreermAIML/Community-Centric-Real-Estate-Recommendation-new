@@ -7,6 +7,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DEFAULT_CLEANED_CSV_RELATIVE,
   mapBengaluruCsvRowToProperty,
@@ -32,6 +34,9 @@ import {
   filterHistoricalRecords,
 } from '../../utils/historicalInsights.ts';
 import { INITIAL_PROPERTIES } from '../../data/initialProperties.ts';
+import { HistoricalInsightsPage } from '../../pages/HistoricalInsightsPage.tsx';
+import { PropertyCard } from '../../components/common/PropertyCard.tsx';
+import type { HistoricalDatasetMeta } from '../../utils/storage.ts';
 
 test('Bengaluru CSV Filtering, Cleaning & Historical Provenance Suite', async (t) => {
   const result = processBengaluruDataset({ writeCleanedCsv: true });
@@ -189,7 +194,9 @@ test('Bengaluru CSV Filtering, Cleaning & Historical Provenance Suite', async (t
       const histData = (await histRes.json()) as {
         records: Array<{ id: string; rent: number; locality: string; postedOn: string }>;
         totalCount: number;
+        source: string;
         notice: string;
+        datasetMeta?: HistoricalDatasetMeta;
       };
       assert.equal(histData.totalCount, 879);
       assert.equal(histData.records.length, 879);
@@ -198,6 +205,22 @@ test('Bengaluru CSV Filtering, Cleaning & Historical Provenance Suite', async (t
         histData.notice,
         'Historical dataset: April–July 2022. These records are for academic analysis and do not represent current property availability or current market prices.'
       );
+      assert.ok(histData.datasetMeta, 'datasetMeta provenance object should be returned');
+      assert.equal(
+        histData.datasetMeta!.datasetTitle,
+        'House Rent Prediction Dataset (Bengaluru Subset)'
+      );
+      assert.equal(histData.datasetMeta!.sourceCsvIdentifier, 'House_Rent_Dataset_347368b0.csv');
+      assert.equal(histData.datasetMeta!.datasetPeriod, 'April–July 2022');
+      assert.match(histData.datasetMeta!.cleaningPipeline, /4,746.*886.*879/);
+      assert.deepEqual(histData.datasetMeta!.unavailableFields, [
+        'community livability scores',
+        'GPS coordinates',
+        'amenities',
+        'security deposits',
+        'property photos',
+      ]);
+      assert.match(histData.datasetMeta!.attributionGapNote, /not available in this repository/i);
 
       const pubRes = await fetch(`${baseUrl}/api/properties`);
       assert.equal(pubRes.status, 200);
@@ -260,5 +283,100 @@ test('Bengaluru CSV Filtering, Cleaning & Historical Provenance Suite', async (t
     });
     assert.equal(filteredWhitefield.length, 14);
     assert.equal(computeHistoricalMetrics(filteredWhitefield).uniqueLocalities, 1);
+  });
+
+  await t.test('9. HistoricalInsightsPage renders provenance, April–July 2022 period, unavailable fields, low-sample warning, and distinct red loadError', () => {
+    const sampleRecords = cleanedRows.slice(0, 10).map((row) => ({
+      id: `HIST-TEST-${row.areaLocality}-${row.rent}`,
+      postedOn: row.postedOn,
+      bhk: row.bhk,
+      rent: row.rent,
+      sizeSqFt: row.size,
+      floor: row.floor,
+      areaType: row.areaType,
+      locality: row.areaLocality,
+      furnishingStatus: row.furnishingStatus,
+      tenantPreferred: row.tenantPreferred,
+      bathrooms: row.bathroom,
+      pointOfContact: row.pointOfContact,
+    }));
+    const lowSampleLocality = sampleRecords[0].locality;
+
+    const loadedHtml = renderToStaticMarkup(
+      React.createElement(HistoricalInsightsPage, {
+        initialData: {
+          records: sampleRecords,
+          totalCount: sampleRecords.length,
+          source: 'supabase-postgres',
+          notice:
+            'Historical dataset: April–July 2022. These records are for academic analysis and do not represent current property availability or current market prices.',
+          datasetMeta: {
+            datasetTitle: 'House Rent Prediction Dataset (Bengaluru Subset)',
+            sourceCsvIdentifier: 'House_Rent_Dataset_347368b0.csv',
+            datasetPeriod: 'April–July 2022',
+            cleaningPipeline: '4,746 India records → 886 Bengaluru records → 879 cleaned records',
+            unavailableFields: [
+              'community livability scores',
+              'GPS coordinates',
+              'amenities',
+              'security deposits',
+              'property photos',
+            ],
+            attributionGapNote:
+              'Original author, publication date, licence, and external download URL are not available in this repository.',
+          },
+        },
+        initialLocality: lowSampleLocality,
+      })
+    );
+
+    assert.ok(loadedHtml.includes('Archival 2022 Data — Not Live Market'));
+    assert.ok(loadedHtml.includes('April–July 2022'));
+    assert.ok(loadedHtml.includes('Dataset Source:'));
+    assert.ok(loadedHtml.includes('House Rent Prediction Dataset (Bengaluru Subset)'));
+    assert.ok(loadedHtml.includes('House_Rent_Dataset_347368b0.csv'));
+    assert.ok(loadedHtml.includes('Storage Location:'));
+    assert.ok(loadedHtml.includes('Supabase PostgreSQL'));
+    assert.ok(loadedHtml.includes('What You Can and Cannot Conclude'));
+    assert.ok(loadedHtml.includes('Unavailable CSV Fields — Not Fabricated'));
+    assert.ok(loadedHtml.includes('community livability scores'));
+    assert.ok(loadedHtml.includes('GPS coordinates'));
+    assert.ok(loadedHtml.includes('security deposits'));
+    assert.ok(loadedHtml.includes('2022 CSV Tenant &amp; Contact Type (Inactive)'));
+    assert.ok(loadedHtml.includes('not active contact channels'));
+    assert.ok(loadedHtml.includes('Low-Sample Locality Warning'));
+    assert.ok(loadedHtml.includes('Rent by BHK (April–July 2022 Historical Snapshot)'));
+    assert.ok(loadedHtml.includes('Rent Distribution Chart (April–July 2022)'));
+    assert.ok(loadedHtml.includes('Furnishing Distribution (April–July 2022)'));
+    assert.ok(loadedHtml.includes('Top Localities Summary (April–July 2022)'));
+    assert.ok(loadedHtml.includes('Dataset Records Explorer (April–July 2022)'));
+    assert.ok(loadedHtml.includes('bg-amber-50'));
+    assert.ok(!loadedHtml.includes('bg-rose-50'));
+
+    const errorHtml = renderToStaticMarkup(
+      React.createElement(HistoricalInsightsPage, {
+        initialError: 'Database connection timed out',
+      })
+    );
+    assert.ok(errorHtml.includes('bg-rose-50'));
+    assert.ok(errorHtml.includes('API Load Error'));
+    assert.ok(errorHtml.includes('Database connection timed out'));
+    assert.ok(errorHtml.includes('bg-amber-50'));
+  });
+
+  await t.test('10. PropertyCard never displays fabricated 0 km to hub for historical dataset properties', () => {
+    const historicalProp = mapBengaluruCsvRowToProperty(cleanedRows[0]);
+    assert.equal(historicalProp.distance, 0);
+
+    const cardHtml = renderToStaticMarkup(
+      React.createElement(PropertyCard, {
+        property: historicalProp,
+        onSelect: () => undefined,
+      })
+    );
+
+    assert.ok(!cardHtml.includes('0 km to hub'));
+    assert.ok(cardHtml.includes('Hub distance unavailable (Historical)'));
+    assert.ok(cardHtml.includes('Metro distance not verified'));
   });
 });
