@@ -172,12 +172,13 @@ async function loadPublicPropertiesWithGenuineIsolation() {
   return [...genuineProperties, ...catalogProperties];
 }
 
-let migration005WarningLogged = false;
-function warnMigration005Once(context: string, err: unknown): void {
-  if (migration005WarningLogged) return;
-  migration005WarningLogged = true;
-  const reason = err instanceof Error ? err.message : String(err);
-  console.warn(`[Preferences/005 Isolation] ${context}:`, reason);
+let migration005NoticeLogged = false;
+function warnMigration005Once(context: string, _err: unknown): void {
+  if (migration005NoticeLogged) return;
+  migration005NoticeLogged = true;
+  console.info(
+    `[Preferences/005 Isolation] ${context}. Apply supabase/migrations/005_user_preferences_and_metrics.sql in Supabase to enable cloud preference & metric persistence (see /api/db/status).`
+  );
 }
 
 async function hydrateUserProfileWithMigrationIsolation(user: UserProfile): Promise<UserProfile> {
